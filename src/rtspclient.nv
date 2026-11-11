@@ -146,7 +146,8 @@ fn no_transport() -> rtspfield.RtspTransport
 //     let c = rtspclient.rtsp_client("rtsp://example.com/twister.3gp", 2, "", "", "seed", "PhonyClient/1.2")
 //     println("${c.state} ${c.major} ${c.cseq}")   // 0 2 0
 // ```
-pub fn rtsp_client(url: Str, major: Int, username: Str, password: Str, seed: Str, user_agent: Str) -> RtspClient
+pub fn rtsp_client(url: Str, major: Int, username: Str, password: Str, seed: Str,
+                   user_agent: Str) -> RtspClient
     RtspClient { url: url, major: major, username: username, password: password, seed: seed, user_agent: user_agent,
                  reply_timeout: 10000, state: STATE_INIT, cseq: 0, session: "", timeout: rtspmsg.RTSP_DEFAULT_TIMEOUT,
                  base: url, aggregate: url, media: [], public: [], rtp_info: [], framer: rtspframe.framer_new(1048576),
@@ -155,7 +156,12 @@ pub fn rtsp_client(url: Str, major: Int, username: Str, password: Str, seed: Str
                  keepalive_at: -1, keepalive_out: false }
 
 fn event(kind: Int, status: Int, media: Int, text: Str) -> RtspEvent
-    RtspEvent { kind: kind, status: status, media: media, channel: -1, data: bytes.from_str(""), text: text }
+    RtspEvent { kind: kind,
+        status: status,
+        media: media,
+        channel: -1,
+        data: bytes.from_str(""),
+        text: text }
 
 // The Authorization header value for a request, from the challenge on record, or "".
 fn authorization(var c: RtspClient, method: Str, uri: Str) -> Str
@@ -174,7 +180,8 @@ fn authorization(var c: RtspClient, method: Str, uri: Str) -> Str
                 Ok(cr) => rtspauth.credentials_value(cr)
 
 // Build a request, send it, and note it as the one awaiting an answer.
-fn send(var c: RtspClient, method: Str, uri: Str, extra: [rtspmsg.RtspHeader], media: Int, now: Int) -> [RtspEvent]
+fn send(var c: RtspClient, method: Str, uri: Str, extra: [rtspmsg.RtspHeader], media: Int,
+        now: Int) -> [RtspEvent]
     c.cseq = c.cseq + 1
     var hs: [rtspmsg.RtspHeader] = [rtspmsg.header_of("CSeq", str.from_int(c.cseq))]
     if str.len(c.user_agent) > 0
@@ -191,7 +198,12 @@ fn send(var c: RtspClient, method: Str, uri: Str, extra: [rtspmsg.RtspHeader], m
     c.pending_request = req
     c.pending_media = media
     c.pending_sent = now
-    [RtspEvent { kind: EV_SEND, status: 0, media: media, channel: -1, data: rtspmsg.write(req), text: method }]
+    [RtspEvent { kind: EV_SEND,
+        status: 0,
+        media: media,
+        channel: -1,
+        data: rtspmsg.write(req),
+        text: method }]
 
 fn busy(c: RtspClient, what: Str) -> Result<Int, RtspError>
     if c.pending
@@ -237,7 +249,8 @@ pub fn rtsp_describe(var c: RtspClient, now: Int) -> Result<[RtspEvent], RtspErr
 //         Ok(_)  => println("sent")
 //         Err(e) => println(e.message())   // medium 0 is not in the presentation: DESCRIBE first
 // ```
-pub fn rtsp_setup(var c: RtspClient, index: Int, transport: rtspfield.RtspTransport, now: Int) -> Result<[RtspEvent], RtspError>
+pub fn rtsp_setup(var c: RtspClient, index: Int, transport: rtspfield.RtspTransport,
+                  now: Int) -> Result<[RtspEvent], RtspError>
     let _ = busy(c, "SETUP")!
     if index < 0 or index >= list.len(c.media)
         return Err(RtspWrongState("medium " + str.from_int(index) + " is not in the presentation: DESCRIBE first"))
@@ -382,7 +395,8 @@ fn described(var c: RtspClient, resp: RtspMessage) -> RtspEvent
                 list.push(kinds, m.media)
                 list.push(controls, str.trim(sdpmsg.attr_text(m.attrs, "control")))
             session_control = str.trim(sdpmsg.attr_text(s.attrs, "control"))
-        Err(_) => session_control = scan_sdp(text, var kinds, var controls)
+        Err(_) =>
+            session_control = scan_sdp(text, var kinds, var controls)
     if list.len(kinds) == 0
         return event(EV_FAILED, resp.status, -1, "DESCRIBE")
     var ms: [RtspMedia] = []
@@ -437,7 +451,8 @@ fn answered(var c: RtspClient, resp: RtspMessage, now: Int) -> [RtspEvent]
     elif req.method == "SETUP"
         var text = ""
         match rtspmsg.header_value(resp, "Transport")
-            None    => text = ""
+            None    =>
+                text = ""
             Some(v) =>
                 text = v
                 match rtspfield.parse_transport(rtspstr.split_top(v, 44)[0])
@@ -453,8 +468,10 @@ fn answered(var c: RtspClient, resp: RtspMessage, now: Int) -> [RtspEvent]
     elif req.method == "PLAY"
         c.state = STATE_PLAYING
         match rtspfield.parse_rtp_info(rtspmsg.header_list(resp, "RTP-Info"))
-            Err(_) => c.rtp_info = []
-            Ok(xs) => c.rtp_info = xs[:]
+            Err(_) =>
+                c.rtp_info = []
+            Ok(xs) =>
+                c.rtp_info = xs[:]
         list.push(evs, event(EV_PLAYING, resp.status, -1, rtspmsg.header_value(resp, "Range") ?? ""))
     elif req.method == "PAUSE"
         c.state = STATE_READY
@@ -487,7 +504,12 @@ fn serve(var c: RtspClient, req: RtspMessage) -> [RtspEvent]
     if str.len(c.session) > 0
         list.push(hs, rtspmsg.header_of("Session", c.session))
     let resp = rtspmsg.response(status, c.major, hs, bytes.from_str(""))
-    [RtspEvent { kind: EV_SEND, status: status, media: -1, channel: -1, data: rtspmsg.write(resp), text: req.method },
+    [RtspEvent { kind: EV_SEND,
+        status: status,
+        media: -1,
+        channel: -1,
+        data: rtspmsg.write(resp),
+        text: req.method },
      event(EV_SERVER_REQUEST, status, -1, req.method)]
 
 // The CSeq of a message, or -1.
@@ -513,7 +535,12 @@ pub fn rtsp_receive(var c: RtspClient, data: Bytes, now: Int) -> Result<[RtspEve
     var evs: [RtspEvent] = []
     for item in rtspframe.framer_feed(var c.framer, data)!
         if item.kind == rtspframe.ITEM_FRAME
-            list.push(evs, RtspEvent { kind: EV_FRAME, status: 0, media: -1, channel: item.channel, data: item.data, text: "" })
+            list.push(evs, RtspEvent { kind: EV_FRAME,
+                status: 0,
+                media: -1,
+                channel: item.channel,
+                data: item.data,
+                text: "" })
         else
             match rtspmsg.parse(item.message)
                 Err(_) => 0

@@ -8,7 +8,6 @@
 // request in its method, URL, CSeq, Transport, Range and Session.
 
 use std.bytes
-use std.str
 use std.test
 use rtspclient
 use rtspfield

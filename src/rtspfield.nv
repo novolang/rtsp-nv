@@ -85,7 +85,7 @@ pub struct RtspRtpInfo
 fn pair_of(text: Str) -> Int
     let t = str.trim(text)
     match str.index(t, "-")
-        None     =>
+        None       =>
             let n = rtspstr.number(t)
             if n < 0 or n > 65535
                 return -1
@@ -396,7 +396,8 @@ pub fn npt_ms(text: Str) -> Int
     var whole = t
     var frac = ""
     match str.index(t, ".")
-        None      => whole = t
+        None      =>
+            whole = t
         Some(dot) =>
             whole = str.slice(t, 0, dot)
             frac = str.slice(t, dot + 1, str.len(t))
@@ -453,8 +454,9 @@ pub fn parse_rtp_info(values: [Str]) -> Result<[RtspRtpInfo], RtspError>
             let after = str.slice(piece, 4, str.len(piece))
             if str.starts_with(after, "\"")
                 match str.index_from(after, "\"", 1)
-                    None     => return Err(RtspBadField(piece))
-                    Some(q)  =>
+                    None    =>
+                        return Err(RtspBadField(piece))
+                    Some(q) =>
                         target = str.slice(after, 1, q)
                         rest = str.slice(after, q + 1, str.len(after))
             else

@@ -12,7 +12,6 @@
 // script of a client run in `rtsp7826_tests.nv`.
 
 use std.bytes
-use std.str
 use std.test
 use rtspmsg
 

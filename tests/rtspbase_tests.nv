@@ -45,7 +45,8 @@ fn headers_are_spelled_found_set_and_removed()
     test.assert_eq(rtspmsg.canonical("RTP-INFO"), "RTP-Info")
     test.assert_eq(rtspmsg.canonical("X-Odd"), "X-Odd")
     let m = rtspmsg.request("PLAY", "rtsp://h/t", 2, [rtspmsg.header_of("cseq", "4"), rtspmsg.header_of("Public", "OPTIONS, PLAY"),
-                            rtspmsg.header_of("public", "\"a,b\", TEARDOWN")], bytes.from_str(""))
+                            rtspmsg.header_of("public", "\"a,b\", TEARDOWN")],
+                            bytes.from_str(""))
     test.assert_eq(rtspmsg.header_value(m, "CSEQ") ?? "-", "4")
     test.assert_eq(rtspmsg.header_value(m, "Session") ?? "-", "-")
     test.assert_eq(rtspmsg.has_header(m, "Public"), true)
@@ -96,7 +97,8 @@ fn messages_are_read_and_written_in_both_versions()
     test.assert_eq(bytes.to_str(rtspmsg.write(rtspmsg.response(200, 2, [rtspmsg.header_of("CSeq", "1")], bytes.from_str("")))),
                    "RTSP/2.0 200 OK\r\nCSeq: 1\r\n\r\n")
     let w = rtspmsg.request("SET_PARAMETER", "rtsp://h/t", 1, [rtspmsg.header_of("CSeq", "3")], bytes.from_str("a: b"))
-    test.assert_eq(bytes.to_str(rtspmsg.write(w)), "SET_PARAMETER rtsp://h/t RTSP/1.0\r\nCSeq: 3\r\nContent-Length: 4\r\n\r\na: b")
+    test.assert_eq(bytes.to_str(rtspmsg.write(w)),
+        "SET_PARAMETER rtsp://h/t RTSP/1.0\r\nCSeq: 3\r\nContent-Length: 4\r\n\r\na: b")
     let given = rtspmsg.request("X", "*", 2, [rtspmsg.header_of("Content-Length", "1")], bytes.from_str("a"))
     test.assert_eq(bytes.to_str(rtspmsg.write(given)), "X * RTSP/2.0\r\nContent-Length: 1\r\n\r\na")
 
@@ -115,7 +117,11 @@ fn malformed_messages_are_refused()
 
 @test
 fn cseq_session_and_validation()
-    let m = rtspmsg.request("PLAY", "x", 1, [rtspmsg.header_of("CSeq", "12"), rtspmsg.header_of("Session", "abc;timeout=90")], bytes.from_str(""))
+    let m = rtspmsg.request("PLAY",
+        "x",
+        1,
+        [rtspmsg.header_of("CSeq", "12"), rtspmsg.header_of("Session", "abc;timeout=90")],
+        bytes.from_str(""))
     test.assert_eq(rtspmsg.cseq(m)!, 12)
     test.assert_eq(rtspmsg.session(m)!.id, "abc")
     test.assert_eq(rtspmsg.session(m)!.timeout, 90)
@@ -124,8 +130,10 @@ fn cseq_session_and_validation()
     test.assert_eq(rtspmsg.session(plain)!.timeout, 60)
     test.assert_eq(rtspmsg.session(plain)!.has_timeout, false)
     test.assert_eq(rtspmsg.session(rtspmsg.set_header(m, "Session", "abc;timeout=x;foo"))!.timeout, 60)
-    test.assert_eq(rtspmsg.session(rtspmsg.set_header(m, "Session", ";timeout=5")) ?? rtspmsg.RtspSessionId { id: "none", timeout: 0, has_timeout: false }, rtspmsg.RtspSessionId { id: "none", timeout: 0, has_timeout: false })
-    test.assert_eq((rtspmsg.session(rtspmsg.remove_header(m, "Session")) ?? rtspmsg.RtspSessionId { id: "none", timeout: 0, has_timeout: false }).id, "none")
+    test.assert_eq(rtspmsg.session(rtspmsg.set_header(m, "Session", ";timeout=5")) ?? rtspmsg.RtspSessionId { id: "none", timeout: 0, has_timeout: false },
+        rtspmsg.RtspSessionId { id: "none", timeout: 0, has_timeout: false })
+    test.assert_eq((rtspmsg.session(rtspmsg.remove_header(m, "Session")) ?? rtspmsg.RtspSessionId { id: "none", timeout: 0, has_timeout: false }).id,
+        "none")
     for bad in [rtspmsg.remove_header(m, "CSeq"), rtspmsg.set_header(m, "CSeq", "x")]
         match rtspmsg.cseq(bad)
             Ok(_)  => test.assert_eq(1, 2)
@@ -164,7 +172,8 @@ fn transports_are_read_in_both_versions()
     test.assert_eq(v1.mode, "PLAY")
     test.assert_eq(v1.ttl, 5)
     test.assert_eq(rtspfield.is_interleaved(v1), false)
-    test.assert_eq(rtspfield.write_transport(v1), "RTP/AVP/UDP;unicast;client_port=3056-3057;server_port=5000-5001;ssrc=1234;mode=\"PLAY\";ttl=5")
+    test.assert_eq(rtspfield.write_transport(v1),
+        "RTP/AVP/UDP;unicast;client_port=3056-3057;server_port=5000-5001;ssrc=1234;mode=\"PLAY\";ttl=5")
     let v2 = rtspfield.parse_transport("RTP/AVP;unicast;ssrc=93CB001E;dest_addr=\"192.0.2.53:8000\"/\"192.0.2.53:8001\";src_addr=\"198.51.100.5:9000\"/\"198.51.100.5:9001\"")!
     test.assert_eq(v2.dest_addr[1], "192.0.2.53:8001")
     test.assert_eq(v2.src_addr[0], "198.51.100.5:9000")
@@ -172,7 +181,8 @@ fn transports_are_read_in_both_versions()
     test.assert_eq(mc.multicast, true)
     test.assert_eq(mc.destination, "225.219.201.15")
     test.assert_eq(mc.source, "1.2.3.4")
-    test.assert_eq(rtspfield.write_transport(mc), "RTP/AVP;multicast;destination=225.219.201.15;source=1.2.3.4;ttl=127")
+    test.assert_eq(rtspfield.write_transport(mc),
+        "RTP/AVP;multicast;destination=225.219.201.15;source=1.2.3.4;ttl=127")
     let tcp = rtspfield.parse_transport("RTP/AVP/TCP;unicast;interleaved=0-1;;append")!
     test.assert_eq(rtspfield.is_interleaved(tcp), true)
     test.assert_eq(tcp.interleaved_hi, 1)
@@ -181,10 +191,14 @@ fn transports_are_read_in_both_versions()
     let single = rtspfield.parse_transport("RTP/AVP/TCP;interleaved=4")!
     test.assert_eq(single.interleaved_lo, 4)
     test.assert_eq(single.interleaved_hi, 4)
-    test.assert_eq(rtspfield.write_transport(v2), "RTP/AVP;unicast;dest_addr=\"192.0.2.53:8000\"/\"192.0.2.53:8001\";src_addr=\"198.51.100.5:9000\"/\"198.51.100.5:9001\";ssrc=93CB001E")
-    test.assert_eq(rtspfield.write_transport(rtspfield.udp_transport(1, 8000, 8001)), "RTP/AVP;unicast;client_port=8000-8001")
-    test.assert_eq(rtspfield.write_transport(rtspfield.udp_transport(2, 8000, 8001)), "RTP/AVP;unicast;dest_addr=\":8000\"/\":8001\"")
-    test.assert_eq(rtspfield.write_transport(rtspfield.tcp_transport(2, 3)), "RTP/AVP/TCP;unicast;interleaved=2-3")
+    test.assert_eq(rtspfield.write_transport(v2),
+        "RTP/AVP;unicast;dest_addr=\"192.0.2.53:8000\"/\"192.0.2.53:8001\";src_addr=\"198.51.100.5:9000\"/\"198.51.100.5:9001\";ssrc=93CB001E")
+    test.assert_eq(rtspfield.write_transport(rtspfield.udp_transport(1, 8000, 8001)),
+        "RTP/AVP;unicast;client_port=8000-8001")
+    test.assert_eq(rtspfield.write_transport(rtspfield.udp_transport(2, 8000, 8001)),
+        "RTP/AVP;unicast;dest_addr=\":8000\"/\":8001\"")
+    test.assert_eq(rtspfield.write_transport(rtspfield.tcp_transport(2, 3)),
+        "RTP/AVP/TCP;unicast;interleaved=2-3")
 
 @test
 fn transports_that_are_not_transports_are_refused()

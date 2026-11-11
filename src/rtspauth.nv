@@ -122,8 +122,9 @@ fn hex8(n: Int) -> Str
 //     let r = rtspauth.digest_response("MD5", "Mufasa", "http-auth@example.org", "Circle of Life", "7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v", "GET", "/dir/index.html", "auth", "f2/wE4q74E6zIJEtWaHKaf5wv/H5QzzpXusqGemxURZJ", 1)!
 //     println(r)   // 8ca523f5e9506fed4657c9700eebdbec
 // ```
-pub fn digest_response(algorithm: Str, username: Str, realm: Str, password: Str, nonce: Str, method: Str,
-                       uri: Str, qop: Str, cnonce: Str, nc: Int) -> Result<Str, RtspError>
+pub fn digest_response(algorithm: Str, username: Str, realm: Str, password: Str, nonce: Str,
+                       method: Str, uri: Str, qop: Str, cnonce: Str,
+                       nc: Int) -> Result<Str, RtspError>
     if qop != "" and qop != "auth"
         return Err(RtspBadAuth("qop " + qop))
     var ha1 = hash_hex(algorithm, username + ":" + realm + ":" + password)!
@@ -385,4 +386,5 @@ pub fn parse_basic(value: Str) -> Result<RtspBasic, RtspError>
             let text = bytes.to_str(b)
             match str.index(text, ":")
                 None     => Err(RtspBadAuth(value))
-                Some(co) => Ok(RtspBasic { username: str.slice(text, 0, co), password: str.slice(text, co + 1, str.len(text)) })
+                Some(co) => Ok(RtspBasic { username: str.slice(text, 0, co),
+                    password: str.slice(text, co + 1, str.len(text)) })

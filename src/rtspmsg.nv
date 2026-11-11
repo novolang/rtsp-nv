@@ -67,11 +67,30 @@ pub const RTSP_DEFAULT_TIMEOUT = 60
 
 // The methods of RTSP 2.0, RFC 7826 section 13.
 pub fn methods_v2() -> [Str]
-    ["DESCRIBE", "GET_PARAMETER", "OPTIONS", "PAUSE", "PLAY", "PLAY_NOTIFY", "REDIRECT", "SETUP", "SET_PARAMETER", "TEARDOWN"]
+    ["DESCRIBE",
+        "GET_PARAMETER",
+        "OPTIONS",
+        "PAUSE",
+        "PLAY",
+        "PLAY_NOTIFY",
+        "REDIRECT",
+        "SETUP",
+        "SET_PARAMETER",
+        "TEARDOWN"]
 
 // The methods of RTSP 1.0, RFC 2326 section 10.
 pub fn methods_v1() -> [Str]
-    ["DESCRIBE", "ANNOUNCE", "GET_PARAMETER", "OPTIONS", "PAUSE", "PLAY", "RECORD", "REDIRECT", "SETUP", "SET_PARAMETER", "TEARDOWN"]
+    ["DESCRIBE",
+        "ANNOUNCE",
+        "GET_PARAMETER",
+        "OPTIONS",
+        "PAUSE",
+        "PLAY",
+        "RECORD",
+        "REDIRECT",
+        "SETUP",
+        "SET_PARAMETER",
+        "TEARDOWN"]
 
 // Whether `method` is a method the version `major` defines.
 //
@@ -498,13 +517,14 @@ pub fn parse(data: Bytes) -> Result<RtspMessage, RtspError>
         let raw = str.trim(str.slice(line, 0, co))
         if not rtspstr.is_token(raw)
             return Err(RtspBadHeader(line))
-        list.push(hs, RtspHeader { name: canonical(raw), value: str.trim(str.slice(line, co + 1, str.len(line))) })
+        list.push(hs,
+            RtspHeader { name: canonical(raw), value: str.trim(str.slice(line, co + 1, str.len(line))) })
     var body = bytes.slice(data, he + 4, bytes.len(data))
     var cl = -1
     for h in hs
         if h.name == "Content-Length"
             let n = rtspstr.number(h.value)
-            if n < 0 or (cl >= 0 and n != cl)
+            if n < 0 or cl >= 0 and n != cl
                 return Err(RtspBadLength(h.value))
             cl = n
     if cl >= 0

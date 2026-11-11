@@ -4,8 +4,6 @@
 // reads more bytes and `rtspframe` says "not yet".  Every variant here is a
 // fault in the text, in an argument or in the order of calls.
 
-use std.str
-
 // Why a piece of text was not read, or a call was not allowed.
 pub enum RtspError
     // A request line or status line that does not follow RFC 7826 section 7.1

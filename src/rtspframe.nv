@@ -87,7 +87,8 @@ pub fn encode_frame(channel: Int, data: Bytes) -> Result<Bytes, RtspError>
         return Err(RtspBadFrame("channel " + str.from_int(channel) + " is not an octet"))
     if bytes.len(data) > 65535
         return Err(RtspBadFrame("a frame of " + str.from_int(bytes.len(data)) + " octets is over 65,535"))
-    Ok(bytes.concat([bytes.from_byte_list([FRAME_MARK, channel, bytes.len(data) / 256, bytes.len(data) % 256]), data]))
+    Ok(bytes.concat([bytes.from_byte_list([FRAME_MARK, channel, bytes.len(data) / 256, bytes.len(data) % 256]),
+        data]))
 
 // Take the octets in `data`, and answer the items they complete, in order.
 // Answers `RtspBadFrame` when the buffer would pass its limit with no item
@@ -135,6 +136,7 @@ pub fn framer_feed(var f: RtspFramer, data: Bytes) -> Result<[RtspItem], RtspErr
             list.push(out, RtspItem { kind: ITEM_FRAME, message: bytes.from_str(""), channel: bytes.byte_at(item, 1) ?? 0,
                                       data: bytes.slice(item, 4, need) })
         else
-            list.push(out, RtspItem { kind: ITEM_MESSAGE, message: item, channel: -1, data: bytes.from_str("") })
+            list.push(out,
+                RtspItem { kind: ITEM_MESSAGE, message: item, channel: -1, data: bytes.from_str("") })
     // cov: skip — each pass takes at least one octet or returns, and the loop allows one more pass than there are octets.
     Ok(out)
