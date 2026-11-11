@@ -136,4 +136,5 @@ pub fn framer_feed(var f: RtspFramer, data: Bytes) -> Result<[RtspItem], RtspErr
                                       data: bytes.slice(item, 4, need) })
         else
             list.push(out, RtspItem { kind: ITEM_MESSAGE, message: item, channel: -1, data: bytes.from_str("") })
+    // cov: skip — each pass takes at least one octet or returns, and the loop allows one more pass than there are octets.
     Ok(out)

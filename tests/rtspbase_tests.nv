@@ -1,0 +1,311 @@
+// tests/rtspbase_tests.nv — the string helpers, the message grammar of RFC 7826
+// section 7 and RFC 2326 section 4, the Transport, Range and RTP-Info headers, and
+// the interleaved frames of RFC 7826 section 14.
+
+use std.bytes
+use std.str
+use std.test
+use rtsperr
+use rtspfield
+use rtspframe
+use rtspmsg
+use rtspstr
+
+fn msg(text: Str) -> RtspMessage
+    rtspmsg.parse(bytes.from_str(text))!
+
+fn fails(text: Str) -> Bool
+    match rtspmsg.parse(bytes.from_str(text))
+        Err(_) => true
+        Ok(_)  => false
+
+@test
+fn the_string_helpers_follow_the_grammar()
+    test.assert_eq(rtspstr.number("0068"), 68)
+    test.assert_eq(rtspstr.number("1234567890123456"), -1)
+    test.assert_eq(rtspstr.number("x"), -1)
+    test.assert_eq(rtspstr.number(""), -1)
+    test.assert_eq(rtspstr.eq_ci("NPT", "npt"), true)
+    let parts = rtspstr.split_top("a=\"x,y\", <b,c>, d", 44)
+    test.assert_eq(list.len(parts), 3)
+    test.assert_eq(parts[0], "a=\"x,y\"")
+    test.assert_eq(rtspstr.unescape("a%20b%zz"), "a b%zz")
+    test.assert_eq(rtspstr.unescape("%4a%4A%7a"), "JJz")
+    test.assert_eq(rtspstr.is_token("Session"), true)
+    test.assert_eq(rtspstr.is_token("a b"), false)
+    test.assert_eq(rtspstr.is_token(""), false)
+    test.assert_eq(rtspstr.unquote("\"a\\\"b\""), "a\"b")
+    test.assert_eq(rtspstr.unquote("plain"), "plain")
+    test.assert_eq(rtspstr.quote("a\"b"), "\"a\\\"b\"")
+    test.assert_eq(rtspstr.split_top("\"a\\\",b\",c", 44)[0], "\"a\\\",b\"")
+
+@test
+fn headers_are_spelled_found_set_and_removed()
+    test.assert_eq(rtspmsg.canonical("cseq"), "CSeq")
+    test.assert_eq(rtspmsg.canonical("RTP-INFO"), "RTP-Info")
+    test.assert_eq(rtspmsg.canonical("X-Odd"), "X-Odd")
+    let m = rtspmsg.request("PLAY", "rtsp://h/t", 2, [rtspmsg.header_of("cseq", "4"), rtspmsg.header_of("Public", "OPTIONS, PLAY"),
+                            rtspmsg.header_of("public", "\"a,b\", TEARDOWN")], bytes.from_str(""))
+    test.assert_eq(rtspmsg.header_value(m, "CSEQ") ?? "-", "4")
+    test.assert_eq(rtspmsg.header_value(m, "Session") ?? "-", "-")
+    test.assert_eq(rtspmsg.has_header(m, "Public"), true)
+    test.assert_eq(rtspmsg.has_header(m, "Session"), false)
+    test.assert_eq(list.len(rtspmsg.header_values(m, "Public")), 2)
+    test.assert_eq(list.len(rtspmsg.header_list(m, "Public")), 4)
+    test.assert_eq(list.len(rtspmsg.remove_header(m, "Public").headers), 1)
+    test.assert_eq(rtspmsg.header_value(rtspmsg.set_header(m, "CSeq", "5"), "CSeq") ?? "-", "5")
+    test.assert_eq(rtspmsg.set_header(m, "Session", "s").headers[3].name, "Session")
+    test.assert_eq(list.len(m.headers), 3)
+    let b = rtspmsg.with_body(m, "text/parameters", bytes.from_str("packets_received"))
+    test.assert_eq(rtspmsg.header_value(b, "Content-Length") ?? "-", "16")
+    test.assert_eq(rtspmsg.body_text(b), "packets_received")
+
+@test
+fn methods_and_reason_phrases_differ_by_version()
+    test.assert_eq(rtspmsg.method_known(1, "RECORD"), true)
+    test.assert_eq(rtspmsg.method_known(2, "RECORD"), false)
+    test.assert_eq(rtspmsg.method_known(1, "PLAY_NOTIFY"), false)
+    test.assert_eq(rtspmsg.method_known(2, "PLAY_NOTIFY"), true)
+    test.assert_eq(rtspmsg.method_known(2, "ANNOUNCE"), false)
+    test.assert_eq(list.len(rtspmsg.methods_v1()), 11)
+    test.assert_eq(list.len(rtspmsg.methods_v2()), 10)
+    for code in [100, 200, 201, 250, 300, 301, 302, 303, 304, 305, 400, 401, 402, 403, 404, 405, 406, 407, 408, 410, 411,
+                 412, 413, 414, 415, 451, 452, 453, 454, 455, 456, 457, 458, 459, 460, 461, 462, 463, 464, 465, 466, 470,
+                 471, 472, 500, 501, 502, 503, 504, 505, 551, 553, 560, 561, 562]
+        test.assert_eq(rtspmsg.reason_of(code) != "Unknown", true)
+    test.assert_eq(rtspmsg.reason_of(454), "Session Not Found")
+    test.assert_eq(rtspmsg.reason_of(299), "Unknown")
+    test.assert_eq(rtspmsg.response(461, 2, [], bytes.from_str("")).reason, "Unsupported Transport")
+
+@test
+fn messages_are_read_and_written_in_both_versions()
+    let m = msg("SETUP rtsp://h/t/trackID=1 RTSP/1.0\r\nCSeq: 2\r\nTransport: RTP/AVP;unicast;client_port=3056-3057\r\nX-Folded: one\r\n two\r\n\r\n")
+    test.assert_eq(m.is_request, true)
+    test.assert_eq(m.major, 1)
+    test.assert_eq(m.minor, 0)
+    test.assert_eq(rtspmsg.header_value(m, "X-Folded") ?? "-", "one two")
+    let r = msg("RTSP/2.0 200 OK\r\nCSeq: 2\r\nContent-Length: 3\r\n\r\nabcdef")
+    test.assert_eq(r.status, 200)
+    test.assert_eq(r.major, 2)
+    test.assert_eq(rtspmsg.body_text(r), "abc")
+    let empty = msg("RTSP/1.0 454 \r\nCSeq: 1\r\n\r\n")
+    test.assert_eq(empty.reason, "")
+    let multi = msg("RTSP/1.0 200 All Fine Here\r\nCSeq: 1\r\n\r\nrest")
+    test.assert_eq(multi.reason, "All Fine Here")
+    test.assert_eq(rtspmsg.body_text(multi), "rest")
+    test.assert_eq(bytes.to_str(rtspmsg.write(rtspmsg.response(200, 2, [rtspmsg.header_of("CSeq", "1")], bytes.from_str("")))),
+                   "RTSP/2.0 200 OK\r\nCSeq: 1\r\n\r\n")
+    let w = rtspmsg.request("SET_PARAMETER", "rtsp://h/t", 1, [rtspmsg.header_of("CSeq", "3")], bytes.from_str("a: b"))
+    test.assert_eq(bytes.to_str(rtspmsg.write(w)), "SET_PARAMETER rtsp://h/t RTSP/1.0\r\nCSeq: 3\r\nContent-Length: 4\r\n\r\na: b")
+    let given = rtspmsg.request("X", "*", 2, [rtspmsg.header_of("Content-Length", "1")], bytes.from_str("a"))
+    test.assert_eq(bytes.to_str(rtspmsg.write(given)), "X * RTSP/2.0\r\nContent-Length: 1\r\n\r\na")
+
+@test
+fn malformed_messages_are_refused()
+    for bad in ["", "OPTIONS * RTSP/2.0\r\nCSeq: 1\r\n", "OPTIONS *\r\n\r\n", "OPTIONS * RTSP/2.0 x\r\n\r\n", "OP TIONS * RTSP/2.0\r\n\r\n",
+                "OPTIONS * HTTP/1.1\r\n\r\n", "OPTIONS * RTSP/20\r\n\r\n", "OPTIONS * RTSP/x.0\r\n\r\n", "OPTIONS * RTSP/2.x\r\n\r\n",
+                "RTSP/2.0\r\n\r\n", "RTSP/2.0 20 OK\r\n\r\n", "RTSP/2.0 2x0 OK\r\n\r\n", "RTSP/2.0 600 X\r\n\r\n", "RTSP/9 200 OK\r\n\r\n",
+                "OPTIONS * RTSP/2.0\r\nno colon\r\n\r\n", "OPTIONS * RTSP/2.0\r\n: empty\r\n\r\n", "OPTIONS * RTSP/2.0\r\nbad name: x\r\n\r\n",
+                "OPTIONS * RTSP/2.0\r\nContent-Length: x\r\n\r\n", "OPTIONS * RTSP/2.0\r\nContent-Length: 4\r\n\r\nabc",
+                "OPTIONS * RTSP/2.0\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nabc"]
+        test.assert_eq(fails(bad), true)
+    match rtspmsg.parse(bytes.from_str("OPTIONS * RTSP/2.0\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nab"))
+        Ok(m)  => test.assert_eq(rtspmsg.body_text(m), "a")
+        Err(_) => test.assert_eq(1, 2)
+
+@test
+fn cseq_session_and_validation()
+    let m = rtspmsg.request("PLAY", "x", 1, [rtspmsg.header_of("CSeq", "12"), rtspmsg.header_of("Session", "abc;timeout=90")], bytes.from_str(""))
+    test.assert_eq(rtspmsg.cseq(m)!, 12)
+    test.assert_eq(rtspmsg.session(m)!.id, "abc")
+    test.assert_eq(rtspmsg.session(m)!.timeout, 90)
+    test.assert_eq(rtspmsg.session(m)!.has_timeout, true)
+    let plain = rtspmsg.set_header(m, "Session", "abc")
+    test.assert_eq(rtspmsg.session(plain)!.timeout, 60)
+    test.assert_eq(rtspmsg.session(plain)!.has_timeout, false)
+    test.assert_eq(rtspmsg.session(rtspmsg.set_header(m, "Session", "abc;timeout=x;foo"))!.timeout, 60)
+    test.assert_eq(rtspmsg.session(rtspmsg.set_header(m, "Session", ";timeout=5")) ?? rtspmsg.RtspSessionId { id: "none", timeout: 0, has_timeout: false }, rtspmsg.RtspSessionId { id: "none", timeout: 0, has_timeout: false })
+    test.assert_eq((rtspmsg.session(rtspmsg.remove_header(m, "Session")) ?? rtspmsg.RtspSessionId { id: "none", timeout: 0, has_timeout: false }).id, "none")
+    for bad in [rtspmsg.remove_header(m, "CSeq"), rtspmsg.set_header(m, "CSeq", "x")]
+        match rtspmsg.cseq(bad)
+            Ok(_)  => test.assert_eq(1, 2)
+            Err(e) => test.assert_eq(str.len(e.message()) > 0, true)
+    test.assert_eq(rtspmsg.validate(m)!, 0)
+    match rtspmsg.validate(rtspmsg.remove_header(m, "CSeq"))
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(e) => test.assert_eq(e.message(), "the message has no CSeq header")
+    let v3 = rtspmsg.RtspMessage { is_request: true, method: "X", uri: "*", status: 0, reason: "", major: 3, minor: 0,
+                                   headers: m.headers, body: m.body }
+    match rtspmsg.validate(v3)
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(e) => test.assert_eq(str.contains(e.message(), "RTSP/3.0"), true)
+
+@test
+fn a_stream_is_cut_by_content_length()
+    let one = "SET_PARAMETER rtsp://h/t RTSP/2.0\r\nCSeq: 1\r\nContent-Length: 3\r\n\r\nabc"
+    test.assert_eq(rtspmsg.frame_length(bytes.from_str(one + "OPTIONS"))!, str.len(one))
+    test.assert_eq(rtspmsg.frame_length(bytes.from_str("OPTIONS * RTSP/2.0\r\nCSeq: 1\r\n\r\n"))!, 31)
+    test.assert_eq(rtspmsg.frame_length(bytes.from_str("OPTIONS * RTSP/2.0\r\nCSeq: 1\r\n"))!, -1)
+    test.assert_eq(rtspmsg.frame_length(bytes.from_str(str.slice(one, 0, str.len(one) - 1)))!, -1)
+    match rtspmsg.frame_length(bytes.from_str("OPTIONS * RTSP/2.0\r\nContent-Length: x\r\n\r\n"))
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(e) => test.assert_eq(str.len(e.message()) > 0, true)
+    test.assert_eq(rtspmsg.frame_length(bytes.from_str("OPTIONS * RTSP/2.0\r\nweird\r\n\r\n"))!, 29)
+    test.assert_eq(rtspmsg.RTSP_DEFAULT_TIMEOUT, 60)
+
+@test
+fn transports_are_read_in_both_versions()
+    let v1 = rtspfield.parse_transport("RTP/AVP/UDP;unicast;client_port=3056-3057;server_port=5000-5001;ssrc=1234;mode=\"PLAY\";ttl=5")!
+    test.assert_eq(v1.profile, "RTP/AVP/UDP")
+    test.assert_eq(v1.unicast, true)
+    test.assert_eq(v1.multicast, false)
+    test.assert_eq(v1.client_hi, 3057)
+    test.assert_eq(v1.server_lo, 5000)
+    test.assert_eq(v1.mode, "PLAY")
+    test.assert_eq(v1.ttl, 5)
+    test.assert_eq(rtspfield.is_interleaved(v1), false)
+    test.assert_eq(rtspfield.write_transport(v1), "RTP/AVP/UDP;unicast;client_port=3056-3057;server_port=5000-5001;ssrc=1234;mode=\"PLAY\";ttl=5")
+    let v2 = rtspfield.parse_transport("RTP/AVP;unicast;ssrc=93CB001E;dest_addr=\"192.0.2.53:8000\"/\"192.0.2.53:8001\";src_addr=\"198.51.100.5:9000\"/\"198.51.100.5:9001\"")!
+    test.assert_eq(v2.dest_addr[1], "192.0.2.53:8001")
+    test.assert_eq(v2.src_addr[0], "198.51.100.5:9000")
+    let mc = rtspfield.parse_transport("RTP/AVP;multicast;destination=225.219.201.15;port=7000-7001;ttl=127;source=1.2.3.4")!
+    test.assert_eq(mc.multicast, true)
+    test.assert_eq(mc.destination, "225.219.201.15")
+    test.assert_eq(mc.source, "1.2.3.4")
+    test.assert_eq(rtspfield.write_transport(mc), "RTP/AVP;multicast;destination=225.219.201.15;source=1.2.3.4;ttl=127")
+    let tcp = rtspfield.parse_transport("RTP/AVP/TCP;unicast;interleaved=0-1;;append")!
+    test.assert_eq(rtspfield.is_interleaved(tcp), true)
+    test.assert_eq(tcp.interleaved_hi, 1)
+    test.assert_eq(list.len(tcp.params), 3)
+    test.assert_eq(tcp.params[2].has_value, false)
+    let single = rtspfield.parse_transport("RTP/AVP/TCP;interleaved=4")!
+    test.assert_eq(single.interleaved_lo, 4)
+    test.assert_eq(single.interleaved_hi, 4)
+    test.assert_eq(rtspfield.write_transport(v2), "RTP/AVP;unicast;dest_addr=\"192.0.2.53:8000\"/\"192.0.2.53:8001\";src_addr=\"198.51.100.5:9000\"/\"198.51.100.5:9001\";ssrc=93CB001E")
+    test.assert_eq(rtspfield.write_transport(rtspfield.udp_transport(1, 8000, 8001)), "RTP/AVP;unicast;client_port=8000-8001")
+    test.assert_eq(rtspfield.write_transport(rtspfield.udp_transport(2, 8000, 8001)), "RTP/AVP;unicast;dest_addr=\":8000\"/\":8001\"")
+    test.assert_eq(rtspfield.write_transport(rtspfield.tcp_transport(2, 3)), "RTP/AVP/TCP;unicast;interleaved=2-3")
+
+@test
+fn transports_that_are_not_transports_are_refused()
+    for bad in ["", "RTP", "RTP/AVP extra;unicast", "RTP/AVP;client_port=x", "RTP/AVP;client_port=1-2-3", "RTP/AVP;server_port=70000",
+                "RTP/AVP;interleaved=5-3", "RTP/AVP;port=a-b"]
+        match rtspfield.parse_transport(bad)
+            Ok(_)  => test.assert_eq(bad, "was refused")
+            Err(e) => test.assert_eq(str.len(e.message()) > 0, true)
+    let alts = rtspfield.parse_transports(["RTP/AVP;unicast;client_port=1-2, RTP/AVP/TCP;interleaved=0-1", "", "RTP/AVP;multicast"])!
+    test.assert_eq(list.len(alts), 3)
+    match rtspfield.parse_transports(["RTP/AVP, nonsense"])
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(_) => test.assert_eq(1, 1)
+
+@test
+fn ranges_and_times()
+    let r = rtspfield.parse_range("npt=30-634.10;time=20131220T102034Z")!
+    test.assert_eq(r.unit, "npt")
+    test.assert_eq(r.end, "634.10")
+    test.assert_eq(r.has_end, true)
+    test.assert_eq(rtspfield.write_range(r), "npt=30-634.10")
+    let open = rtspfield.parse_range("NPT=now-")!
+    test.assert_eq(open.has_end, false)
+    test.assert_eq(rtspfield.parse_range("clock=19961108T143720.25Z-19961108T144020Z")!.unit, "clock")
+    test.assert_eq(rtspfield.parse_range("smpte=0:10:00-")!.start, "0:10:00")
+    test.assert_eq(rtspfield.parse_range("npt=-30")!.start, "")
+    for bad in ["", "npt", "xyz=1-2", "npt=30", "npt=-"]
+        match rtspfield.parse_range(bad)
+            Ok(_)  => test.assert_eq(bad, "was refused")
+            Err(e) => test.assert_eq(str.len(e.message()) > 0, true)
+    test.assert_eq(rtspfield.npt_range(30500, -1), "npt=30.5-")
+    test.assert_eq(rtspfield.npt_range(-1, -1), "npt=now-")
+    test.assert_eq(rtspfield.npt_range(0, 634100), "npt=0-634.1")
+    test.assert_eq(rtspfield.npt_range(1005, 2000), "npt=1.005-2")
+    test.assert_eq(rtspfield.npt_ms("30.87"), 30870)
+    test.assert_eq(rtspfield.npt_ms("0:10:34.1"), 634100)
+    test.assert_eq(rtspfield.npt_ms("1:00"), 60000)
+    test.assert_eq(rtspfield.npt_ms("now"), -2)
+    test.assert_eq(rtspfield.npt_ms("12"), 12000)
+    test.assert_eq(rtspfield.npt_ms("12.5"), 12500)
+    for bad in ["", "x", "1:2:3:4", "1.x", "1:x", "-5"]
+        test.assert_eq(rtspfield.npt_ms(bad), -1)
+
+@test
+fn rtp_info_is_read_in_both_forms()
+    let v2 = rtspfield.parse_rtp_info(["url=\"rtsp://e.com/t/trackID=4\" ssrc=0D12F123:seq=12345;rtptime=3450012,  url=\"rtsp://e.com/t/trackID=1\" ssrc=4F312DD8:seq=54321;rtptime=2876889"])!
+    test.assert_eq(list.len(v2), 2)
+    test.assert_eq(v2[0].url, "rtsp://e.com/t/trackID=4")
+    test.assert_eq(v2[0].ssrc, "0D12F123")
+    test.assert_eq(v2[1].seq, 54321)
+    let v1 = rtspfield.parse_rtp_info(["url=rtsp://video.example.com/twister/video;seq=12312232;rtptime=78712811", "URL=rtsp://a/b"])!
+    test.assert_eq(v1[0].url, "rtsp://video.example.com/twister/video")
+    test.assert_eq(v1[0].seq, 12312232)
+    test.assert_eq(v1[0].rtptime, 78712811)
+    test.assert_eq(v1[1].seq, -1)
+    test.assert_eq(v1[1].ssrc, "")
+    test.assert_eq(list.len(rtspfield.parse_rtp_info([""])!), 0)
+    for bad in [["seq=1"], ["url=\"unclosed"]]
+        match rtspfield.parse_rtp_info(bad)
+            Ok(_)  => test.assert_eq(1, 2)
+            Err(e) => test.assert_eq(str.len(e.message()) > 0, true)
+
+@test
+fn frames_are_cut_from_a_stream_in_any_pieces()
+    let msg1 = "OPTIONS * RTSP/2.0\r\nCSeq: 1\r\n\r\n"
+    let whole = bytes.concat([bytes.from_str(msg1), bytes.from_byte_list([36, 1, 0, 3, 65, 66, 67]), bytes.from_str("\r\n"),
+                              bytes.from_str(msg1), bytes.from_byte_list([36, 0, 0, 0])])
+    var f = rtspframe.framer_new(1000)
+    let all = rtspframe.framer_feed(var f, whole)!
+    test.assert_eq(list.len(all), 4)
+    test.assert_eq(all[0].kind, rtspframe.ITEM_MESSAGE)
+    test.assert_eq(rtspmsg.parse(all[0].message)!.method, "OPTIONS")
+    test.assert_eq(all[1].kind, rtspframe.ITEM_FRAME)
+    test.assert_eq(all[1].channel, 1)
+    test.assert_eq(bytes.to_str(all[1].data), "ABC")
+    test.assert_eq(all[3].channel, 0)
+    test.assert_eq(bytes.len(all[3].data), 0)
+    test.assert_eq(rtspframe.framer_pending(f), 0)
+    // The same stream one octet at a time.
+    var g = rtspframe.framer_new(1000)
+    var n = 0
+    for i in 0..bytes.len(whole)
+        n = n + list.len(rtspframe.framer_feed(var g, bytes.slice(whole, i, i + 1))!)
+    test.assert_eq(n, 4)
+    // A cut frame header and a cut payload wait.
+    var h = rtspframe.framer_new(1000)
+    test.assert_eq(list.len(rtspframe.framer_feed(var h, bytes.from_byte_list([36, 2, 0]))!), 0)
+    test.assert_eq(rtspframe.framer_pending(h), 3)
+    test.assert_eq(list.len(rtspframe.framer_feed(var h, bytes.from_byte_list([2, 9]))!), 0)
+    test.assert_eq(list.len(rtspframe.framer_feed(var h, bytes.from_byte_list([9]))!), 1)
+    test.assert_eq(list.len(rtspframe.framer_feed(var h, bytes.from_str("\r\n\r\n"))!), 0)
+    test.assert_eq(rtspframe.FRAME_MARK, 36)
+
+@test
+fn frames_are_built_and_the_buffer_has_a_limit()
+    test.assert_eq(bytes.to_hex(rtspframe.encode_frame(1, bytes.from_str("ab"))!), "240100026162")
+    test.assert_eq(bytes.len(rtspframe.encode_frame(255, bytes.zeros(65535))!), 65539)
+    match rtspframe.encode_frame(256, bytes.from_str("x"))
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(e) => test.assert_eq(str.contains(e.message(), "256"), true)
+    match rtspframe.encode_frame(-1, bytes.from_str("x"))
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(_) => test.assert_eq(1, 1)
+    match rtspframe.encode_frame(0, bytes.zeros(65536))
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(e) => test.assert_eq(str.contains(e.message(), "65536"), true)
+    var f = rtspframe.framer_new(10)
+    match rtspframe.framer_feed(var f, bytes.from_str("OPTIONS * RTSP/2.0\r\nCSeq:"))
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(e) => test.assert_eq(str.contains(e.message(), "limit of 10"), true)
+    var bad = rtspframe.framer_new(1000)
+    match rtspframe.framer_feed(var bad, bytes.from_str("OPTIONS * RTSP/2.0\r\nContent-Length: x\r\n\r\n"))
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(_) => test.assert_eq(1, 1)
+    test.assert_eq(rtspframe.ITEM_NONE, 0)
+
+@test
+fn every_error_has_a_sentence()
+    let errs = [RtspBadStartLine("s"), RtspBadHeader("h"), RtspNoHeader("CSeq"), RtspBadLength("l"), RtspBadTransport("t"),
+                RtspBadRange("r"), RtspBadField("f"), RtspBadFrame("a frame"), RtspBadAuth("x"), RtspWrongState("not now")]
+    for e in errs
+        test.assert_eq(str.len(e.message()) > 2, true)
+    test.assert_eq(RtspBadFrame("a frame").message(), "a frame")
+    test.assert_eq(RtspBadHeader("h").message(), "\"h\" is not a header line")

@@ -1,0 +1,149 @@
+// tests/rtsp7826_tests.nv — a client run against the first example of RFC 7826
+// appendix A, Media on Demand (Unicast).
+//
+// The server's answers are the RFC's, copied as in `rtspexamples_tests.nv`.  The
+// client is made as the example's: RTSP 2.0, the user agent `PhonyClient/1.2`.
+// It sends DESCRIBE, SETUP of the audio and the video, PLAY from 30 seconds,
+// PAUSE, PLAY again and TEARDOWN, and each request is compared with the RFC's
+// request in its method, URL, CSeq, Transport, Range and Session.
+
+use std.bytes
+use std.str
+use std.test
+use rtspclient
+use rtspfield
+use rtspmsg
+
+fn a1() -> [Str]
+    ["DESCRIBE rtsp://example.com/twister.3gp RTSP/2.0\r\nCSeq: 1\r\nUser-Agent: PhonyClient/1.2\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 1\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:20:32 +0000\r\nContent-Type: application/sdp\r\nContent-Length: 283\r\nContent-Base: rtsp://example.com/twister.3gp/\r\nExpires: Fri, 20 Dec 2013 12:20:32 +0000\r\n\r\nv=0\r\no=- 2890844256 2890842807 IN IP4 198.51.100.5\r\ns=RTSP Session\r\ni=An Example of RTSP Session Usage\r\ne=adm@example.com\r\nc=IN IP4 0.0.0.0\r\na=control: *\r\na=range:npt=00:00:00-00:10:34.10\r\nt=0 0\r\nm=audio 0 RTP/AVP 0\r\na=control: trackID=1\r\nm=video 0 RTP/AVP 26\r\na=control: trackID=4\r\n",
+     "SETUP rtsp://example.com/twister.3gp/trackID=1 RTSP/2.0\r\nCSeq: 2\r\nUser-Agent: PhonyClient/1.2\r\nRequire: play.basic\r\nTransport: RTP/AVP;unicast;dest_addr=\":8000\"/\":8001\"\r\nAccept-Ranges: npt, smpte, clock\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 2\r\nServer: PhonyServer/1.0\r\nTransport: RTP/AVP;unicast; ssrc=93CB001E;\r\n           dest_addr=\"192.0.2.53:8000\"/\"192.0.2.53:8001\";\r\n           src_addr=\"198.51.100.5:9000\"/\"198.51.100.5:9001\"\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nExpires: Fri, 20 Dec 2013 12:20:33 +0000\r\nDate: Fri, 20 Dec 2013 10:20:33 +0000\r\nAccept-Ranges: npt\r\nMedia-Properties: Random-Access=0.02, Immutable, Unlimited\r\n\r\n",
+     "SETUP rtsp://example.com/twister.3gp/trackID=4 RTSP/2.0\r\nCSeq: 3\r\nUser-Agent: PhonyClient/1.2\r\nRequire: play.basic\r\nTransport: RTP/AVP;unicast;dest_addr=\":8002\"/\":8003\"\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nAccept-Ranges: npt, smpte, clock\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 3\r\nServer: PhonyServer/1.0\r\nTransport: RTP/AVP;unicast; ssrc=A813FC13;\r\n           dest_addr=\"192.0.2.53:8002\"/\"192.0.2.53:8003\";\r\n           src_addr=\"198.51.100.5:9002\"/\"198.51.100.5:9003\";\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nExpires: Fri, 20 Dec 2013 12:20:33 +0000\r\nDate: Fri, 20 Dec 2013 10:20:33 +0000\r\nAccept-Range: NPT\r\nMedia-Properties: Random-Access=0.8, Immutable, Unlimited\r\n\r\n",
+     "PLAY rtsp://example.com/twister.3gp/ RTSP/2.0\r\nCSeq: 4\r\nUser-Agent: PhonyClient/1.2\r\nRange: npt=30-\r\nSeek-Style: RAP\r\nSession: OccldOFFq23KwjYpAnBbUr\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 4\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:20:34 +0000\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nRange: npt=30-634.10\r\nSeek-Style: RAP\r\nRTP-Info: url=\"rtsp://example.com/twister.3gp/trackID=4\"\r\n   ssrc=0D12F123:seq=12345;rtptime=3450012,\r\n  url=\"rtsp://example.com/twister.3gp/trackID=1\"\r\n   ssrc=4F312DD8:seq=54321;rtptime=2876889\r\n\r\n",
+     "PAUSE rtsp://example.com/twister.3gp/ RTSP/2.0\r\nCSeq: 5\r\nUser-Agent: PhonyClient/1.2\r\nSession: OccldOFFq23KwjYpAnBbUr\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 5\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:20:35 +0000\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nRange: npt=30.87-634.10\r\n\r\n",
+     "PLAY rtsp://example.com/twister.3gp/ RTSP/2.0\r\nCSeq: 6\r\nUser-Agent: PhonyClient/1.2\r\nRange: npt=30.87-634.10\r\nSeek-Style: Next\r\nSession: OccldOFFq23KwjYpAnBbUr\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 6\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:22:13 +0000\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nRange: npt=30.87-634.10\r\nSeek-Style: Next\r\nRTP-Info: url=\"rtsp://example.com/twister.3gp/trackID=4\"\r\n   ssrc=0D12F123:seq=12555;rtptime=6330012,\r\n  url=\"rtsp://example.com/twister.3gp/trackID=1\"\r\n   ssrc=4F312DD8:seq=55021;rtptime=3132889\r\n\r\n",
+     "TEARDOWN rtsp://example.com/twister.3gp/ RTSP/2.0\r\nCSeq: 7\r\nUser-Agent: PhonyClient/1.2\r\nSession: OccldOFFq23KwjYpAnBbUr\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 7\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:31:53 +0000\r\n\r\n"]
+
+fn read(text: Str) -> RtspMessage
+    rtspmsg.parse(bytes.from_str(text))!
+
+fn sent(evs: [RtspEvent]) -> RtspMessage
+    read(bytes.to_str(evs[0].data))
+
+fn hv(m: RtspMessage, name: Str) -> Str
+    rtspmsg.header_value(m, name) ?? "-"
+
+@test
+fn the_client_runs_the_session_of_appendix_a_1()
+    let a = a1()
+    var c = rtspclient.rtsp_client("rtsp://example.com/twister.3gp", 2, "", "", "s", "PhonyClient/1.2")
+    // DESCRIBE.
+    let d = sent(rtspclient.rtsp_describe(var c, 0)!)
+    test.assert_eq(d.method, "DESCRIBE")
+    test.assert_eq(d.uri, "rtsp://example.com/twister.3gp")
+    test.assert_eq(hv(d, "CSeq"), "1")
+    test.assert_eq(hv(d, "User-Agent"), "PhonyClient/1.2")
+    test.assert_eq(hv(d, "Accept"), "application/sdp")
+    test.assert_eq(rtspclient.rtsp_next_deadline(c), 10000)
+    let got = rtspclient.rtsp_receive(var c, bytes.from_str(a[1]), 10)!
+    test.assert_eq(got[0].kind, rtspclient.EV_DESCRIBED)
+    test.assert_eq(got[0].text, "2")
+    test.assert_eq(c.media[0].control, "rtsp://example.com/twister.3gp/trackID=1")
+    test.assert_eq(c.media[1].control, "rtsp://example.com/twister.3gp/trackID=4")
+    test.assert_eq(c.media[1].kind, "video")
+    test.assert_eq(c.aggregate, "rtsp://example.com/twister.3gp/")
+    test.assert_eq(rtspclient.rtsp_next_deadline(c), -1)
+    // SETUP of the audio, then the video.
+    let s1 = sent(rtspclient.rtsp_setup(var c, 0, rtspfield.udp_transport(2, 8000, 8001), 20)!)
+    test.assert_eq(s1.uri, "rtsp://example.com/twister.3gp/trackID=1")
+    test.assert_eq(hv(s1, "Transport"), "RTP/AVP;unicast;dest_addr=\":8000\"/\":8001\"")
+    test.assert_eq(hv(s1, "Require"), "play.basic")
+    test.assert_eq(hv(s1, "CSeq"), "2")
+    test.assert_eq(rtspmsg.has_header(s1, "Session"), false)
+    let g1 = rtspclient.rtsp_receive(var c, bytes.from_str(a[3]), 30)!
+    test.assert_eq(g1[0].kind, rtspclient.EV_SETUP)
+    test.assert_eq(g1[0].media, 0)
+    test.assert_eq(c.session, "OccldOFFq23KwjYpAnBbUr")
+    test.assert_eq(c.state, rtspclient.STATE_READY)
+    test.assert_eq(c.media[0].is_set_up, true)
+    test.assert_eq(c.media[0].transport.ssrc, "93CB001E")
+    test.assert_eq(c.media[0].transport.dest_addr[0], "192.0.2.53:8000")
+    test.assert_eq(c.media[0].transport.src_addr[1], "198.51.100.5:9001")
+    let s2 = sent(rtspclient.rtsp_setup(var c, 1, rtspfield.udp_transport(2, 8002, 8003), 40)!)
+    test.assert_eq(s2.uri, "rtsp://example.com/twister.3gp/trackID=4")
+    test.assert_eq(hv(s2, "Session"), "OccldOFFq23KwjYpAnBbUr")
+    let g2 = rtspclient.rtsp_receive(var c, bytes.from_str(a[5]), 50)!
+    test.assert_eq(g2[0].media, 1)
+    test.assert_eq(c.media[1].transport.dest_addr[1], "192.0.2.53:8003")
+    test.assert_eq(c.keepalive_at, 50 + 30000)
+    // PLAY from 30 s.
+    let p = sent(rtspclient.rtsp_play(var c, "npt=30-", 60)!)
+    test.assert_eq(p.method, "PLAY")
+    test.assert_eq(p.uri, "rtsp://example.com/twister.3gp/")
+    test.assert_eq(hv(p, "Range"), "npt=30-")
+    test.assert_eq(hv(p, "Session"), "OccldOFFq23KwjYpAnBbUr")
+    let g3 = rtspclient.rtsp_receive(var c, bytes.from_str(a[7]), 70)!
+    test.assert_eq(g3[0].kind, rtspclient.EV_PLAYING)
+    test.assert_eq(g3[0].text, "npt=30-634.10")
+    test.assert_eq(c.state, rtspclient.STATE_PLAYING)
+    test.assert_eq(list.len(c.rtp_info), 2)
+    test.assert_eq(c.rtp_info[0].url, "rtsp://example.com/twister.3gp/trackID=4")
+    test.assert_eq(c.rtp_info[0].ssrc, "0D12F123")
+    test.assert_eq(c.rtp_info[0].seq, 12345)
+    test.assert_eq(c.rtp_info[0].rtptime, 3450012)
+    test.assert_eq(c.rtp_info[1].seq, 54321)
+    // PAUSE, PLAY again, TEARDOWN.
+    let pa = sent(rtspclient.rtsp_pause(var c, 80)!)
+    test.assert_eq(pa.method, "PAUSE")
+    let g4 = rtspclient.rtsp_receive(var c, bytes.from_str(a[9]), 90)!
+    test.assert_eq(g4[0].kind, rtspclient.EV_PAUSED)
+    test.assert_eq(c.state, rtspclient.STATE_READY)
+    let p2 = sent(rtspclient.rtsp_play(var c, "npt=30.87-634.10", 100)!)
+    test.assert_eq(hv(p2, "Range"), "npt=30.87-634.10")
+    let g5 = rtspclient.rtsp_receive(var c, bytes.from_str(a[11]), 110)!
+    test.assert_eq(g5[0].kind, rtspclient.EV_PLAYING)
+    test.assert_eq(c.rtp_info[0].seq, 12555)
+    let t = sent(rtspclient.rtsp_teardown(var c, 120)!)
+    test.assert_eq(t.method, "TEARDOWN")
+    test.assert_eq(hv(t, "CSeq"), "7")
+    let g6 = rtspclient.rtsp_receive(var c, bytes.from_str(a[13]), 130)!
+    test.assert_eq(g6[0].kind, rtspclient.EV_TORN_DOWN)
+    test.assert_eq(c.state, rtspclient.STATE_ENDED)
+    test.assert_eq(c.session, "")
+    test.assert_eq(rtspclient.rtsp_next_deadline(c), -1)
+
+@test
+fn the_requests_of_appendix_a_1_are_read_into_their_fields()
+    let a = a1()
+    let setup = read(a[2])
+    test.assert_eq(hv(setup, "Accept-Ranges"), "npt, smpte, clock")
+    let ts = rtspfield.parse_transports(rtspmsg.header_values(setup, "Transport"))!
+    test.assert_eq(ts[0].dest_addr[0], ":8000")
+    test.assert_eq(ts[0].unicast, true)
+    let reply = read(a[3])
+    let rt = rtspfield.parse_transport(hv(reply, "Transport"))!
+    test.assert_eq(rt.ssrc, "93CB001E")
+    test.assert_eq(rt.src_addr[0], "198.51.100.5:9000")
+    test.assert_eq(rtspmsg.session(reply)!.id, "OccldOFFq23KwjYpAnBbUr")
+    test.assert_eq(rtspmsg.session(reply)!.timeout, 60)
+    let play = read(a[6])
+    let r = rtspfield.parse_range(hv(play, "Range"))!
+    test.assert_eq(r.unit, "npt")
+    test.assert_eq(r.start, "30")
+    test.assert_eq(r.has_end, false)
+    let played = read(a[7])
+    let infos = rtspfield.parse_rtp_info(rtspmsg.header_list(played, "RTP-Info"))!
+    test.assert_eq(list.len(infos), 2)
+    test.assert_eq(infos[1].url, "rtsp://example.com/twister.3gp/trackID=1")
+    test.assert_eq(infos[1].rtptime, 2876889)
+    let desc = read(a[1])
+    test.assert_eq(hv(desc, "Content-Base"), "rtsp://example.com/twister.3gp/")
+    test.assert_eq(hv(desc, "Content-Type"), "application/sdp")
+    test.assert_eq(bytes.len(desc.body) > 200, true)
+    test.assert_eq(rtspmsg.validate(desc)!, 0)

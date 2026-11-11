@@ -321,12 +321,16 @@ pub fn rtsp_keepalive(var c: RtspClient, now: Int) -> Result<[RtspEvent], RtspEr
     let _ = busy(c, "a keep-alive")!
     if str.len(c.session) == 0
         return Err(RtspWrongState("a keep-alive needs a session"))
+    Ok(keepalive(var c, now))
+
+// The keep-alive request: GET_PARAMETER when the server listed it, else OPTIONS.
+fn keepalive(var c: RtspClient, now: Int) -> [RtspEvent]
     var method = "OPTIONS"
     for p in c.public
         if p == "GET_PARAMETER"
             method = "GET_PARAMETER"
     c.keepalive_out = true
-    Ok(send(var c, method, c.aggregate, [], -1, now))
+    send(var c, method, c.aggregate, [], -1, now)
 
 // The URL a control attribute stands for, against the base of the presentation.
 fn resolve(base: Str, control: Str) -> Str
@@ -339,23 +343,56 @@ fn resolve(base: Str, control: Str) -> Str
         return base + t
     base + "/" + t
 
-// The answer to DESCRIBE: read the description and keep its media.
+// Scan a presentation description for its media and their `a=control` attributes
+// without checking its line order, which cameras get wrong (RFC 7826 appendix A.1
+// itself puts `a=` lines before `t=`).  Puts the medium kinds and controls in the
+// lists and answers the session-level control.
+fn scan_sdp(text: Str, var kinds: [Str], var controls: [Str]) -> Str
+    var session_control = ""
+    var in_media = false
+    for raw in str.split(text, "\n")
+        let line = str.trim(raw)
+        if str.starts_with(line, "m=")
+            in_media = true
+            let sp = str.index(line, " ") ?? str.len(line)
+            list.push(kinds, str.slice(line, 2, sp))
+            list.push(controls, "")
+        elif str.starts_with(line, "a=control:")
+            let value = str.trim(str.slice(line, 10, str.len(line)))
+            if in_media
+                controls[list.len(controls) - 1] = value
+            else
+                session_control = value
+    session_control
+
+// The answer to DESCRIBE: read the description with sdp-nv and keep its media;
+// a description that sdp-nv refuses is scanned for its media all the same.
 fn described(var c: RtspClient, resp: RtspMessage) -> RtspEvent
     var base = c.url
     let cb = rtspmsg.header_value(resp, "Content-Base") ?? (rtspmsg.header_value(resp, "Content-Location") ?? "")
     if str.len(cb) > 0
         base = cb
-    match sdpparse.parse(rtspmsg.body_text(resp))
-        Err(e) => return event(EV_FAILED, resp.status, -1, "DESCRIBE")
+    let text = rtspmsg.body_text(resp)
+    var kinds: [Str] = []
+    var controls: [Str] = []
+    var session_control = ""
+    match sdpparse.parse(text)
         Ok(s)  =>
-            var ms: [RtspMedia] = []
             for m in s.media
-                list.push(ms, RtspMedia { kind: m.media, control: resolve(base, str.trim(sdpmsg.attr_text(m.attrs, "control"))),
-                                          transport: no_transport(), is_set_up: false })
-            c.media = ms
-            c.base = base
-            c.aggregate = resolve(base, str.trim(sdpmsg.attr_text(s.attrs, "control")))
-            event(EV_DESCRIBED, resp.status, -1, str.from_int(list.len(ms)))
+                list.push(kinds, m.media)
+                list.push(controls, str.trim(sdpmsg.attr_text(m.attrs, "control")))
+            session_control = str.trim(sdpmsg.attr_text(s.attrs, "control"))
+        Err(_) => session_control = scan_sdp(text, var kinds, var controls)
+    if list.len(kinds) == 0
+        return event(EV_FAILED, resp.status, -1, "DESCRIBE")
+    var ms: [RtspMedia] = []
+    for i in 0..list.len(kinds)
+        list.push(ms, RtspMedia { kind: kinds[i], control: resolve(base, controls[i]), transport: no_transport(),
+                                  is_set_up: false })
+    c.media = ms
+    c.base = base
+    c.aggregate = resolve(base, session_control)
+    event(EV_DESCRIBED, resp.status, -1, str.from_int(list.len(ms)))
 
 // An answer arrived for the pending request.
 fn answered(var c: RtspClient, resp: RtspMessage, now: Int) -> [RtspEvent]
@@ -386,7 +423,8 @@ fn answered(var c: RtspClient, resp: RtspMessage, now: Int) -> [RtspEvent]
         None    => 0
         Some(s) =>
             c.session = s.id
-            c.timeout = s.timeout
+            if s.has_timeout
+                c.timeout = s.timeout
     if resp.status >= 300
         if resp.status == 454
             c.session = ""
@@ -508,11 +546,8 @@ pub fn rtsp_tick(var c: RtspClient, now: Int) -> [RtspEvent]
         return evs
     if c.keepalive_at >= 0 and now >= c.keepalive_at and str.len(c.session) > 0
         c.keepalive_at = now + c.timeout * 500
-        match rtsp_keepalive(var c, now)
-            Err(_) => 0
-            Ok(sent) =>
-                for e in sent
-                    list.push(evs, e)
+        for e in keepalive(var c, now)
+            list.push(evs, e)
     evs
 
 // The earliest time at which `rtsp_tick` has something to do, or -1.

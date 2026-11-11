@@ -59,6 +59,8 @@ pub struct RtspSessionId
     id: Str
     // The timeout in seconds; 60 when the header has none (RFC 7826 section 18.49).
     timeout: Int
+    // Whether the header named a timeout.
+    has_timeout: Bool
 
 // The seconds a session lasts when the Session header names no timeout.
 pub const RTSP_DEFAULT_TIMEOUT = 60
@@ -408,13 +410,15 @@ pub fn session(m: RtspMessage) -> ?RtspSessionId
             if str.len(parts[0]) == 0
                 return None
             var timeout = RTSP_DEFAULT_TIMEOUT
+            var named = false
             for i in 1..list.len(parts)
                 let p = parts[i]
                 if str.starts_with(str.lower(p), "timeout=")
                     let t = rtspstr.number(str.trim(str.slice(p, 8, str.len(p))))
                     if t >= 0
                         timeout = t
-            Some(RtspSessionId { id: parts[0], timeout: timeout })
+                        named = true
+            Some(RtspSessionId { id: parts[0], timeout: timeout, has_timeout: named })
 
 // ── Reading ───────────────────────────────────────────────────────────────
 

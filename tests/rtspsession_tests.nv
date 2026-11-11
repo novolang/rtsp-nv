@@ -1,0 +1,370 @@
+// tests/rtspsession_tests.nv — authentication (RFC 7616 section 3.9.1 for the
+// MD5 and SHA-256 responses, RFC 7617 section 2 for Basic) and the client session
+// beyond the script of RFC 7826 appendix A.1: RTSP 1.0 as RFC 2326 section 14.1
+// has it, challenges, keep-alive, timeouts, the server's own requests, and
+// interleaved frames.
+
+use std.bytes
+use std.str
+use std.test
+use rtspauth
+use rtspclient
+use rtspfield
+use rtspmsg
+
+fn mufasa(alg: Str, qop: Str) -> Str
+    rtspauth.digest_response(alg, "Mufasa", "http-auth@example.org", "Circle of Life",
+        "7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v", "GET", "/dir/index.html", qop,
+        "f2/wE4q74E6zIJEtWaHKaf5wv/H5QzzpXusqGemxURZJ", 1)!
+
+@test
+fn digest_reproduces_the_responses_of_rfc_7616()
+    test.assert_eq(rtspauth.hash_hex("MD5", "abc")!, "900150983cd24fb0d6963f7d28e17f72")
+    test.assert_eq(rtspauth.hash_hex("SHA-256", "abc")!, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    test.assert_eq(rtspauth.hash_hex("SHA-512-256", "abc")!, "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23")
+    test.assert_eq(mufasa("MD5", "auth"), "8ca523f5e9506fed4657c9700eebdbec")
+    test.assert_eq(mufasa("SHA-256", "auth"), "753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1")
+    test.assert_eq(mufasa("SHA-512-256", "auth"), "430d05014cecc49cab6fbe03176d41a1da86cbfe24a16580e22aaad928d960d0")
+    test.assert_eq(mufasa("MD5-sess", "auth") != mufasa("MD5", "auth"), true)
+    test.assert_eq(mufasa("MD5", "") != mufasa("MD5", "auth"), true)
+    match rtspauth.hash_hex("SHA-1", "x")
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(e) => test.assert_eq(str.len(e.message()) > 0, true)
+    match rtspauth.digest_response("MD5", "u", "r", "p", "n", "GET", "/", "auth-int", "c", 1)
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(_) => test.assert_eq(1, 1)
+    test.assert_eq(rtspauth.algorithms()[0], "SHA-512-256")
+
+@test
+fn challenges_and_credentials_round_trip()
+    let c = rtspauth.parse_challenge("Digest flag, realm=\"cam\", nonce=\"n1\", opaque=\"op\", algorithm=SHA-256, qop=\"auth\", stale=true, flag", true)!
+    test.assert_eq(c.realm, "cam")
+    test.assert_eq(c.stale, true)
+    test.assert_eq(c.proxy, true)
+    test.assert_eq(rtspauth.offers_auth(c), true)
+    let cr = rtspauth.answer(c, "alice", "secret", "DESCRIBE", "rtsp://cam/stream", "cn", 2)!
+    let value = rtspauth.credentials_value(cr)
+    test.assert_eq(str.contains(value, "nc=00000002"), true)
+    let back = rtspauth.parse_credentials(value)!
+    test.assert_eq(rtspauth.check(back, "secret", "DESCRIBE"), true)
+    test.assert_eq(rtspauth.check(back, "wrong", "DESCRIBE"), false)
+    let old = rtspauth.parse_challenge("Digest realm=\"r\", nonce=\"n\"", false)!
+    test.assert_eq(rtspauth.offers_auth(old), false)
+    let oc = rtspauth.answer(old, "u", "p", "SETUP", "rtsp:r", "ignored", 1)!
+    test.assert_eq(str.contains(rtspauth.credentials_value(oc), "qop"), false)
+    test.assert_eq(rtspauth.check(rtspauth.parse_credentials(rtspauth.credentials_value(oc))!, "p", "SETUP"), true)
+    let intonly = rtspauth.parse_challenge("Digest realm=\"r\", nonce=\"n\", qop=\"auth-int\"", false)!
+    match rtspauth.answer(intonly, "u", "p", "SETUP", "rtsp:r", "c", 1)
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(_) => test.assert_eq(1, 1)
+    for bad in ["", "Basic realm=\"r\"", "Digest", "Digest realm=\"r\"", "Digest nonce=\"n\""]
+        match rtspauth.parse_challenge(bad, false)
+            Ok(_)  => test.assert_eq(bad, "was refused")
+            Err(_) => test.assert_eq(1, 1)
+    for bad in ["", "Basic dXNlcjpwdw==", "Digest", "Digest username=\"u\", nonce=\"n\"", "Digest response=\"r\", nonce=\"n\"",
+                "Digest username=\"u\", response=\"r\"", "Digest username=\"u\", response=\"r\", nonce=\"n\", nc=0000000g"]
+        match rtspauth.parse_credentials(bad)
+            Ok(_)  => test.assert_eq(bad, "was refused")
+            Err(_) => test.assert_eq(1, 1)
+    test.assert_eq(rtspauth.parse_credentials("Digest username=\"u\", response=\"r\", nonce=\"n\", nc=0000000A")!.nc, 10)
+    test.assert_eq(rtspauth.parse_credentials("Digest username=\"u\", response=\"r\", nonce=\"n\", nc=000000ff, algorithm=MD5")!.nc, 255)
+    let weird = rtspauth.RtspCredentials { username: "u", realm: "r", nonce: "n", uri: "x", response: "00", algorithm: "SHA-1",
+                                           cnonce: "", qop: "", nc: 0, opaque: "" }
+    test.assert_eq(rtspauth.check(weird, "p", "SETUP"), false)
+
+@test
+fn basic_is_read_and_written_as_rfc_7617_gives_it()
+    test.assert_eq(rtspauth.basic_value("Aladdin", "open sesame"), "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")
+    let b = rtspauth.parse_basic("Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")!
+    test.assert_eq(b.username, "Aladdin")
+    test.assert_eq(b.password, "open sesame")
+    test.assert_eq(rtspauth.basic_realm("Basic realm=\"cam 1\", charset=\"UTF-8\"")!, "cam 1")
+    test.assert_eq(rtspauth.scheme_of("Basic realm=\"x\""), "basic")
+    test.assert_eq(rtspauth.scheme_of("Digest realm=\"x\""), "digest")
+    test.assert_eq(rtspauth.scheme_of("Negotiate"), "negotiate")
+    test.assert_eq(rtspauth.scheme_of(""), "")
+    for bad in ["", "Digest realm=\"x\"", "Basic", "Basic !!!", "Basic Zm9v"]
+        match rtspauth.parse_basic(bad)
+            Ok(_)  => test.assert_eq(bad, "was refused")
+            Err(_) => test.assert_eq(1, 1)
+    for bad in ["", "Digest realm=\"x\"", "Basic", "Basic charset=\"UTF-8\""]
+        match rtspauth.basic_realm(bad)
+            Ok(_)  => test.assert_eq(bad, "was refused")
+            Err(_) => test.assert_eq(1, 1)
+
+fn hv(m: RtspMessage, name: Str) -> Str
+    rtspmsg.header_value(m, name) ?? "-"
+
+fn req(evs: [RtspEvent]) -> RtspMessage
+    rtspmsg.parse(evs[0].data)!
+
+fn answer(text: Str) -> Bytes
+    bytes.from_str(text)
+
+fn one_audio_sdp() -> Str
+    "v=0\r\no=- 1 1 IN IP4 192.0.2.5\r\ns=RTSP Session\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\nm=audio 0 RTP/AVP 0\r\na=control:rtsp://audio.example.com/twister/audio.en\r\nm=video 0 RTP/AVP 31\r\na=control:video\r\n"
+
+fn described(var c: RtspClient)
+    let _ = rtspclient.rtsp_describe(var c, 0)!
+    let body = one_audio_sdp()
+    let r = "RTSP/1.0 200 OK\r\nCSeq: " + str.from_int(c.cseq) + "\r\nContent-Type: application/sdp\r\nContent-Location: rtsp://h/twister\r\nContent-Length: " + str.from_int(str.len(body)) + "\r\n\r\n" + body
+    let _ = rtspclient.rtsp_receive(var c, answer(r), 1)!
+
+@test
+fn an_rtsp_1_0_client_sets_up_with_client_ports_and_absolute_controls()
+    var c = rtspclient.rtsp_client("rtsp://h/twister", 1, "", "", "s", "")
+    described(var c)
+    test.assert_eq(list.len(c.media), 2)
+    test.assert_eq(c.media[0].control, "rtsp://audio.example.com/twister/audio.en")
+    test.assert_eq(c.media[1].control, "rtsp://h/twister/video")
+    test.assert_eq(c.aggregate, "rtsp://h/twister")
+    test.assert_eq(c.base, "rtsp://h/twister")
+    let s = req(rtspclient.rtsp_setup(var c, 0, rtspfield.udp_transport(1, 3056, 3057), 5)!)
+    test.assert_eq(hv(s, "Transport"), "RTP/AVP;unicast;client_port=3056-3057")
+    test.assert_eq(rtspmsg.has_header(s, "Require"), false)
+    test.assert_eq(rtspmsg.has_header(s, "User-Agent"), false)
+    test.assert_eq(s.major, 1)
+    let g = rtspclient.rtsp_receive(var c, answer("RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: 12345678;timeout=90\r\nTransport: RTP/AVP/UDP;unicast;client_port=3056-3057;server_port=5000-5001\r\n\r\n"), 6)!
+    test.assert_eq(g[0].kind, rtspclient.EV_SETUP)
+    test.assert_eq(c.media[0].transport.server_lo, 5000)
+    test.assert_eq(c.timeout, 90)
+    test.assert_eq(c.keepalive_at, 6 + 45000)
+    // PLAY in 1.0 uses the aggregate URL; the answer without RTP-Info leaves none.
+    let p = req(rtspclient.rtsp_play(var c, "", 10)!)
+    test.assert_eq(p.uri, "rtsp://h/twister")
+    test.assert_eq(rtspmsg.has_header(p, "Range"), false)
+    let pg = rtspclient.rtsp_receive(var c, answer("RTSP/1.0 200 OK\r\nCSeq: 3\r\nSession: 12345678\r\nRTP-Info: nonsense\r\n\r\n"), 11)!
+    test.assert_eq(pg[0].text, "")
+    test.assert_eq(list.len(c.rtp_info), 0)
+    test.assert_eq(c.state, rtspclient.STATE_PLAYING)
+
+@test
+fn commands_are_refused_out_of_state_and_while_an_answer_is_awaited()
+    var c = rtspclient.rtsp_client("rtsp://h/t", 2, "", "", "s", "ua")
+    for e in [rtspclient.rtsp_setup(var c, 0, rtspfield.udp_transport(2, 1, 2), 0), rtspclient.rtsp_play(var c, "", 0),
+              rtspclient.rtsp_pause(var c, 0), rtspclient.rtsp_teardown(var c, 0), rtspclient.rtsp_keepalive(var c, 0)]
+        match e
+            Ok(_)  => test.assert_eq(1, 2)
+            Err(x) => test.assert_eq(str.len(x.message()) > 0, true)
+    let _ = rtspclient.rtsp_options(var c, 0)!
+    for e in [rtspclient.rtsp_options(var c, 1), rtspclient.rtsp_describe(var c, 1), rtspclient.rtsp_setup(var c, 0, rtspfield.tcp_transport(0, 1), 1),
+              rtspclient.rtsp_play(var c, "", 1), rtspclient.rtsp_pause(var c, 1), rtspclient.rtsp_teardown(var c, 1),
+              rtspclient.rtsp_keepalive(var c, 1)]
+        match e
+            Ok(_)  => test.assert_eq(1, 2)
+            Err(x) => test.assert_eq(str.contains(x.message(), "OPTIONS is unanswered"), true)
+    // OPTIONS is answered: the Public header is kept.
+    let g = rtspclient.rtsp_receive(var c, answer("RTSP/2.0 200 OK\r\nCSeq: 1\r\nPublic: OPTIONS, DESCRIBE, GET_PARAMETER\r\n\r\n"), 5)!
+    test.assert_eq(g[0].kind, rtspclient.EV_OPTIONS)
+    test.assert_eq(g[0].text, "OPTIONS, DESCRIBE, GET_PARAMETER")
+    test.assert_eq(list.len(c.public), 3)
+    // PLAY needs a medium set up; SETUP of a medium not in the presentation.
+    described_v2(var c)
+    match rtspclient.rtsp_setup(var c, 5, rtspfield.tcp_transport(0, 1), 9)
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(x) => test.assert_eq(str.contains(x.message(), "medium 5"), true)
+    match rtspclient.rtsp_play(var c, "", 9)
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(x) => test.assert_eq(x.message(), "PLAY needs a medium set up")
+    match rtspclient.rtsp_pause(var c, 9)
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(x) => test.assert_eq(x.message(), "PAUSE needs a playing session")
+
+fn described_v2(var c: RtspClient)
+    let _ = rtspclient.rtsp_describe(var c, 6)!
+    let body = one_audio_sdp()
+    let r = "RTSP/2.0 200 OK\r\nCSeq: " + str.from_int(c.cseq) + "\r\nContent-Type: application/sdp\r\nContent-Base: rtsp://h/t/\r\nContent-Length: " + str.from_int(str.len(body)) + "\r\n\r\n" + body
+    let _ = rtspclient.rtsp_receive(var c, answer(r), 7)!
+
+fn playing(var c: RtspClient)
+    described_v2(var c)
+    let _ = rtspclient.rtsp_setup(var c, 1, rtspfield.tcp_transport(0, 1), 8)!
+    let _ = rtspclient.rtsp_receive(var c, answer("RTSP/2.0 200 OK\r\nCSeq: " + str.from_int(c.cseq) + "\r\nSession: S1;timeout=20\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"), 9)!
+    let _ = rtspclient.rtsp_play(var c, "npt=0-", 10)!
+    let _ = rtspclient.rtsp_receive(var c, answer("RTSP/2.0 200 OK\r\nCSeq: " + str.from_int(c.cseq) + "\r\nSession: S1\r\nRange: npt=0-60\r\n\r\n"), 11)!
+
+@test
+fn a_session_is_kept_alive_at_half_its_timeout_and_a_silent_server_is_given_up()
+    var c = rtspclient.rtsp_client("rtsp://h/t", 2, "", "", "s", "")
+    playing(var c)
+    test.assert_eq(c.state, rtspclient.STATE_PLAYING)
+    test.assert_eq(rtspclient.rtsp_next_deadline(c), 11 + 10000)
+    test.assert_eq(list.len(rtspclient.rtsp_tick(var c, 5000)), 0)
+    // The server never listed GET_PARAMETER: OPTIONS goes out.
+    let ka = rtspclient.rtsp_tick(var c, 10011)
+    test.assert_eq(ka[0].kind, rtspclient.EV_SEND)
+    let kr = rtspmsg.parse(ka[0].data)!
+    test.assert_eq(kr.method, "OPTIONS")
+    test.assert_eq(hv(kr, "Session"), "S1")
+    test.assert_eq(kr.uri, "rtsp://h/t/")
+    let ok = rtspclient.rtsp_receive(var c, answer("RTSP/2.0 200 OK\r\nCSeq: " + str.from_int(c.cseq) + "\r\nSession: S1;timeout=20\r\nPublic: OPTIONS, GET_PARAMETER, PLAY\r\n\r\n"), 10020)!
+    test.assert_eq(ok[0].kind, rtspclient.EV_ALIVE)
+    test.assert_eq(c.keepalive_at, 10020 + 10000)
+    // Now GET_PARAMETER is known.
+    let ka2 = rtspclient.rtsp_tick(var c, 20020)
+    test.assert_eq(rtspmsg.parse(ka2[0].data)!.method, "GET_PARAMETER")
+    let ok2 = rtspclient.rtsp_receive(var c, answer("RTSP/2.0 200 OK\r\nCSeq: " + str.from_int(c.cseq) + "\r\nSession: S1\r\n\r\n"), 20030)!
+    test.assert_eq(ok2[0].kind, rtspclient.EV_ALIVE)
+    // The next one is not answered.
+    let ka3 = rtspclient.rtsp_tick(var c, 30030)
+    test.assert_eq(ka3[0].kind, rtspclient.EV_SEND)
+    test.assert_eq(rtspclient.rtsp_next_deadline(c), 30030 + 10000)
+    test.assert_eq(list.len(rtspclient.rtsp_tick(var c, 39999)), 0)
+    let dead = rtspclient.rtsp_tick(var c, 40030)
+    test.assert_eq(dead[0].kind, rtspclient.EV_FAILED)
+    test.assert_eq(dead[0].status, 0)
+    test.assert_eq(dead[0].text, "GET_PARAMETER")
+    test.assert_eq(c.pending, false)
+    // An answer that comes after the give-up is dropped.
+    test.assert_eq(list.len(rtspclient.rtsp_receive(var c, answer("RTSP/2.0 200 OK\r\nCSeq: " + str.from_int(c.cseq) + "\r\n\r\n"), 41000)!), 0)
+
+@test
+fn a_failure_status_is_reported_and_a_lost_session_is_forgotten()
+    var c = rtspclient.rtsp_client("rtsp://h/t", 2, "", "", "s", "")
+    playing(var c)
+    let _ = rtspclient.rtsp_pause(var c, 20)!
+    let f = rtspclient.rtsp_receive(var c, answer("RTSP/2.0 454 Session Not Found\r\nCSeq: " + str.from_int(c.cseq) + "\r\n\r\n"), 21)!
+    test.assert_eq(f[0].kind, rtspclient.EV_FAILED)
+    test.assert_eq(f[0].status, 454)
+    test.assert_eq(f[0].text, "PAUSE")
+    test.assert_eq(c.session, "")
+    test.assert_eq(c.state, rtspclient.STATE_INIT)
+    var d = rtspclient.rtsp_client("rtsp://h/t", 2, "", "", "s", "")
+    let _ = rtspclient.rtsp_describe(var d, 0)!
+    let g = rtspclient.rtsp_receive(var d, answer("RTSP/2.0 404 Not Found\r\nCSeq: 1\r\n\r\n"), 1)!
+    test.assert_eq(g[0].status, 404)
+    // A description with no media fails, and so does one that is not a description.
+    let _ = rtspclient.rtsp_describe(var d, 2)!
+    let h = rtspclient.rtsp_receive(var d, answer("RTSP/2.0 200 OK\r\nCSeq: 2\r\nContent-Length: 4\r\n\r\nnope"), 3)!
+    test.assert_eq(h[0].kind, rtspclient.EV_FAILED)
+    // An answer for another CSeq is not taken for the answer awaited.
+    let _ = rtspclient.rtsp_describe(var d, 4)!
+    test.assert_eq(list.len(rtspclient.rtsp_receive(var d, answer("RTSP/2.0 200 OK\r\nCSeq: 99\r\n\r\n"), 5)!), 0)
+    test.assert_eq(list.len(rtspclient.rtsp_receive(var d, answer("RTSP/2.0 200 OK\r\n\r\n"), 5)!), 0)
+    test.assert_eq(list.len(rtspclient.rtsp_receive(var d, answer("garbage\r\n\r\n"), 5)!), 0)
+
+@test
+fn the_server_may_send_requests_and_frames_of_its_own()
+    var c = rtspclient.rtsp_client("rtsp://h/t", 2, "", "", "s", "")
+    playing(var c)
+    let notify = rtspclient.rtsp_receive(var c, answer("PLAY_NOTIFY rtsp://h/t/ RTSP/2.0\r\nCSeq: 7\r\nNotify-Reason: end-of-stream\r\nSession: S1\r\n\r\n"), 50)!
+    test.assert_eq(notify[0].kind, rtspclient.EV_SEND)
+    let reply = rtspmsg.parse(notify[0].data)!
+    test.assert_eq(reply.status, 200)
+    test.assert_eq(hv(reply, "CSeq"), "7")
+    test.assert_eq(hv(reply, "Session"), "S1")
+    test.assert_eq(notify[1].kind, rtspclient.EV_SERVER_REQUEST)
+    test.assert_eq(notify[1].text, "PLAY_NOTIFY")
+    let odd = rtspclient.rtsp_receive(var c, answer("FROBNICATE rtsp://h/t/ RTSP/2.0\r\nCSeq: 8\r\n\r\n"), 51)!
+    test.assert_eq(rtspmsg.parse(odd[0].data)!.status, 501)
+    let ann = rtspclient.rtsp_receive(var c, answer("ANNOUNCE rtsp://h/t/ RTSP/2.0\r\n\r\n"), 52)!
+    test.assert_eq(rtspmsg.parse(ann[0].data)!.status, 200)
+    test.assert_eq(hv(rtspmsg.parse(ann[0].data)!, "CSeq"), "0")
+    // A frame between messages, in pieces.
+    let frame = bytes.from_byte_list([36, 1, 0, 4, 1, 2, 3, 4])
+    test.assert_eq(list.len(rtspclient.rtsp_receive(var c, bytes.slice(frame, 0, 3), 60)!), 0)
+    let got = rtspclient.rtsp_receive(var c, bytes.slice(frame, 3, 8), 61)!
+    test.assert_eq(got[0].kind, rtspclient.EV_FRAME)
+    test.assert_eq(got[0].channel, 1)
+    test.assert_eq(bytes.len(got[0].data), 4)
+    // Before a session there is nothing to put in the Session header of an answer.
+    var fresh = rtspclient.rtsp_client("rtsp://h/t", 1, "", "", "s", "")
+    let early = rtspclient.rtsp_receive(var fresh, answer("REDIRECT rtsp://h/t RTSP/1.0\r\nCSeq: 1\r\nLocation: rtsp://other/t\r\n\r\n"), 0)!
+    test.assert_eq(rtspmsg.has_header(rtspmsg.parse(early[0].data)!, "Session"), false)
+    // A stream that is no longer RTSP is an error.
+    match rtspclient.rtsp_receive(var fresh, answer("RTSP/1.0 200 OK\r\nContent-Length: x\r\n\r\n"), 0)
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(_) => test.assert_eq(1, 1)
+
+@test
+fn a_challenge_is_answered_with_basic_or_digest_once()
+    var c = rtspclient.rtsp_client("rtsp://h/t", 2, "alice", "secret", "s", "")
+    let _ = rtspclient.rtsp_describe(var c, 0)!
+    let g = rtspclient.rtsp_receive(var c, answer("RTSP/2.0 401 Unauthorized\r\nCSeq: 1\r\nWWW-Authenticate: Basic realm=\"cam\"\r\n\r\n"), 1)!
+    let again = req(g)
+    test.assert_eq(again.method, "DESCRIBE")
+    test.assert_eq(hv(again, "CSeq"), "2")
+    test.assert_eq(hv(again, "Accept"), "application/sdp")
+    test.assert_eq(hv(again, "Authorization"), rtspauth.basic_value("alice", "secret"))
+    // A second 401 is a failure.
+    let f = rtspclient.rtsp_receive(var c, answer("RTSP/2.0 401 Unauthorized\r\nCSeq: 2\r\nWWW-Authenticate: Basic realm=\"cam\"\r\n\r\n"), 2)!
+    test.assert_eq(f[0].kind, rtspclient.EV_FAILED)
+    test.assert_eq(f[0].status, 401)
+    // Digest: later requests carry credentials for the same challenge, with a rising count.
+    var d = rtspclient.rtsp_client("rtsp://h/t", 2, "alice", "secret", "s", "")
+    let _ = rtspclient.rtsp_describe(var d, 0)!
+    let g2 = rtspclient.rtsp_receive(var d, answer("RTSP/2.0 401 Unauthorized\r\nCSeq: 1\r\nWWW-Authenticate: Digest realm=\"cam\", nonce=\"n1\", qop=\"auth\"\r\n\r\n"), 1)!
+    let r2 = req(g2)
+    let cr = rtspauth.parse_credentials(hv(r2, "Authorization"))!
+    test.assert_eq(cr.nc, 1)
+    test.assert_eq(cr.uri, "rtsp://h/t")
+    test.assert_eq(rtspauth.check(cr, "secret", "DESCRIBE"), true)
+    let body = one_audio_sdp()
+    let ok = "RTSP/2.0 200 OK\r\nCSeq: 2\r\nContent-Base: rtsp://h/t/\r\nContent-Length: " + str.from_int(str.len(body)) + "\r\n\r\n" + body
+    let _ = rtspclient.rtsp_receive(var d, answer(ok), 3)!
+    let s = req(rtspclient.rtsp_setup(var d, 0, rtspfield.tcp_transport(0, 1), 4)!)
+    let cr2 = rtspauth.parse_credentials(hv(s, "Authorization"))!
+    test.assert_eq(cr2.nc, 2)
+    test.assert_eq(rtspauth.check(cr2, "secret", "SETUP"), true)
+    // A scheme this package does not answer, and a client with no credentials.
+    var e = rtspclient.rtsp_client("rtsp://h/t", 2, "alice", "secret", "s", "")
+    let _ = rtspclient.rtsp_describe(var e, 0)!
+    let ne = rtspclient.rtsp_receive(var e, answer("RTSP/2.0 401 Unauthorized\r\nCSeq: 1\r\nWWW-Authenticate: Negotiate\r\n\r\n"), 1)!
+    test.assert_eq(ne[0].kind, rtspclient.EV_FAILED)
+    var n = rtspclient.rtsp_client("rtsp://h/t", 2, "", "", "s", "")
+    let _ = rtspclient.rtsp_describe(var n, 0)!
+    test.assert_eq(rtspclient.rtsp_receive(var n, answer("RTSP/2.0 401 Unauthorized\r\nCSeq: 1\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\r\n"), 1)![0].kind, rtspclient.EV_FAILED)
+    // A 407 with no challenge header is a failure too, and a proxy challenge is read.
+    var p = rtspclient.rtsp_client("rtsp://h/t", 2, "alice", "secret", "s", "")
+    let _ = rtspclient.rtsp_describe(var p, 0)!
+    test.assert_eq(rtspclient.rtsp_receive(var p, answer("RTSP/2.0 407 Proxy Authentication Required\r\nCSeq: 1\r\n\r\n"), 1)![0].kind, rtspclient.EV_FAILED)
+    var q = rtspclient.rtsp_client("rtsp://h/t", 2, "alice", "secret", "s", "")
+    let _ = rtspclient.rtsp_describe(var q, 0)!
+    let pq = rtspclient.rtsp_receive(var q, answer("RTSP/2.0 407 Proxy Authentication Required\r\nCSeq: 1\r\nProxy-Authenticate: Basic realm=\"p\"\r\n\r\n"), 1)!
+    test.assert_eq(hv(req(pq), "CSeq"), "2")
+    // A digest challenge whose algorithm is not computed leaves the request without credentials.
+    var sh = rtspclient.rtsp_client("rtsp://h/t", 2, "alice", "secret", "s", "")
+    let _ = rtspclient.rtsp_describe(var sh, 0)!
+    let shg = rtspclient.rtsp_receive(var sh, answer("RTSP/2.0 401 Unauthorized\r\nCSeq: 1\r\nWWW-Authenticate: Digest realm=\"x\", nonce=\"n\", algorithm=SHA-1\r\n\r\n"), 1)!
+    test.assert_eq(rtspmsg.has_header(req(shg), "Authorization"), false)
+    // A challenge that is not a challenge leaves the request without credentials.
+    var w = rtspclient.rtsp_client("rtsp://h/t", 2, "alice", "secret", "s", "")
+    let _ = rtspclient.rtsp_describe(var w, 0)!
+    let nx = rtspclient.rtsp_receive(var w, answer("RTSP/2.0 401 Unauthorized\r\nCSeq: 1\r\nWWW-Authenticate: Digest realm=\"x\"\r\n\r\n"), 1)!
+    test.assert_eq(rtspmsg.has_header(req(nx), "Authorization"), false)
+
+@test
+fn teardown_ends_the_session_and_keepalive_stops()
+    var c = rtspclient.rtsp_client("rtsp://h/t", 2, "", "", "s", "")
+    playing(var c)
+    let _ = rtspclient.rtsp_teardown(var c, 100)!
+    let t = rtspclient.rtsp_receive(var c, answer("RTSP/2.0 200 OK\r\nCSeq: " + str.from_int(c.cseq) + "\r\n\r\n"), 101)!
+    test.assert_eq(t[0].kind, rtspclient.EV_TORN_DOWN)
+    test.assert_eq(c.state, rtspclient.STATE_ENDED)
+    test.assert_eq(c.keepalive_at, -1)
+    test.assert_eq(list.len(rtspclient.rtsp_tick(var c, 999999)), 0)
+    test.assert_eq(rtspclient.STATE_INIT, 0)
+    test.assert_eq(rtspclient.EV_NONE, 0)
+
+@test
+fn setup_answers_without_a_usable_transport_still_set_the_session_up()
+    var c = rtspclient.rtsp_client("rtsp://h/t", 2, "", "", "s", "")
+    described_v2(var c)
+    let _ = rtspclient.rtsp_setup(var c, 0, rtspfield.tcp_transport(0, 1), 8)!
+    let a = rtspclient.rtsp_receive(var c, answer("RTSP/2.0 200 OK\r\nCSeq: " + str.from_int(c.cseq) + "\r\nSession: S1\r\n\r\n"), 9)!
+    test.assert_eq(a[0].text, "")
+    test.assert_eq(c.state, rtspclient.STATE_READY)
+    test.assert_eq(c.media[0].is_set_up, false)
+    let _ = rtspclient.rtsp_setup(var c, 1, rtspfield.tcp_transport(2, 3), 10)!
+    let b = rtspclient.rtsp_receive(var c, answer("RTSP/2.0 200 OK\r\nCSeq: " + str.from_int(c.cseq) + "\r\nSession: S1\r\nTransport: RTP/AVP;client_port=x\r\n\r\n"), 11)!
+    test.assert_eq(b[0].text, "RTP/AVP;client_port=x")
+    test.assert_eq(c.media[1].is_set_up, false)
+    // A medium that is set up cannot be set up again while playing.
+    let _ = rtspclient.rtsp_play(var c, "", 12)!
+    let _ = rtspclient.rtsp_receive(var c, answer("RTSP/2.0 200 OK\r\nCSeq: " + str.from_int(c.cseq) + "\r\nSession: S1\r\n\r\n"), 13)!
+    match rtspclient.rtsp_setup(var c, 0, rtspfield.tcp_transport(0, 1), 14)
+        Ok(_)  => test.assert_eq(1, 2)
+        Err(x) => test.assert_eq(x.message(), "SETUP is not sent while playing")
+    // The explicit keep-alive.
+    let k = rtspclient.rtsp_keepalive(var c, 15)!
+    test.assert_eq(rtspmsg.parse(k[0].data)!.method, "OPTIONS")

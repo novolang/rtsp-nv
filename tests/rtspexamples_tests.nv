@@ -1,0 +1,231 @@
+// tests/rtspexamples_tests.nv — the examples of RFC 7826 appendix A and of RFC
+// 2326 section 14.
+//
+// Every request and response of those examples is copied here from the text of the
+// RFC, one literal for each message, with the line ends restored to CRLF, the
+// RFC's "#" comment lines left out, a blank line that the RFC's typesetting put
+// inside a header block closed up, and a Content-Length set to the length of the
+// body as the RFC prints it where the RFC's own number is not that length.  Each
+// message must be read, must pass `validate` (the answer in RFC 2326 section
+// 14.5 that has no CSeq is the one that must not), and must be written back to a
+// message that reads the same.  The messages of the first example are also the
+// script of a client run in `rtsp7826_tests.nv`.
+
+use std.bytes
+use std.str
+use std.test
+use rtspmsg
+
+fn read(text: Str) -> RtspMessage
+    rtspmsg.parse(bytes.from_str(text))!
+
+fn valid(m: RtspMessage) -> Bool
+    match rtspmsg.validate(m)
+        Ok(_)  => true
+        Err(_) => false
+
+fn check(texts: [Str]) -> Int
+    var n = 0
+    for t in texts
+        let m = read(t)
+        // The one message without a CSeq in these examples is RFC 2326's first answer in 14.5.
+        test.assert_eq(valid(m), rtspmsg.has_header(m, "CSeq"))
+        let back = read(bytes.to_str(rtspmsg.write(m)))
+        test.assert_eq(back.method, m.method)
+        test.assert_eq(back.status, m.status)
+        test.assert_eq(back.uri, m.uri)
+        test.assert_eq(list.len(back.headers), list.len(m.headers))
+        test.assert_eq(bytes.len(back.body), bytes.len(m.body))
+        n = n + 1
+    n
+
+// RFC 7826 appendix A.1, Media on Demand (Unicast).
+fn a1() -> [Str]
+    ["DESCRIBE rtsp://example.com/twister.3gp RTSP/2.0\r\nCSeq: 1\r\nUser-Agent: PhonyClient/1.2\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 1\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:20:32 +0000\r\nContent-Type: application/sdp\r\nContent-Length: 283\r\nContent-Base: rtsp://example.com/twister.3gp/\r\nExpires: Fri, 20 Dec 2013 12:20:32 +0000\r\n\r\nv=0\r\no=- 2890844256 2890842807 IN IP4 198.51.100.5\r\ns=RTSP Session\r\ni=An Example of RTSP Session Usage\r\ne=adm@example.com\r\nc=IN IP4 0.0.0.0\r\na=control: *\r\na=range:npt=00:00:00-00:10:34.10\r\nt=0 0\r\nm=audio 0 RTP/AVP 0\r\na=control: trackID=1\r\nm=video 0 RTP/AVP 26\r\na=control: trackID=4\r\n",
+     "SETUP rtsp://example.com/twister.3gp/trackID=1 RTSP/2.0\r\nCSeq: 2\r\nUser-Agent: PhonyClient/1.2\r\nRequire: play.basic\r\nTransport: RTP/AVP;unicast;dest_addr=\":8000\"/\":8001\"\r\nAccept-Ranges: npt, smpte, clock\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 2\r\nServer: PhonyServer/1.0\r\nTransport: RTP/AVP;unicast; ssrc=93CB001E;\r\n           dest_addr=\"192.0.2.53:8000\"/\"192.0.2.53:8001\";\r\n           src_addr=\"198.51.100.5:9000\"/\"198.51.100.5:9001\"\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nExpires: Fri, 20 Dec 2013 12:20:33 +0000\r\nDate: Fri, 20 Dec 2013 10:20:33 +0000\r\nAccept-Ranges: npt\r\nMedia-Properties: Random-Access=0.02, Immutable, Unlimited\r\n\r\n",
+     "SETUP rtsp://example.com/twister.3gp/trackID=4 RTSP/2.0\r\nCSeq: 3\r\nUser-Agent: PhonyClient/1.2\r\nRequire: play.basic\r\nTransport: RTP/AVP;unicast;dest_addr=\":8002\"/\":8003\"\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nAccept-Ranges: npt, smpte, clock\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 3\r\nServer: PhonyServer/1.0\r\nTransport: RTP/AVP;unicast; ssrc=A813FC13;\r\n           dest_addr=\"192.0.2.53:8002\"/\"192.0.2.53:8003\";\r\n           src_addr=\"198.51.100.5:9002\"/\"198.51.100.5:9003\";\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nExpires: Fri, 20 Dec 2013 12:20:33 +0000\r\nDate: Fri, 20 Dec 2013 10:20:33 +0000\r\nAccept-Range: NPT\r\nMedia-Properties: Random-Access=0.8, Immutable, Unlimited\r\n\r\n",
+     "PLAY rtsp://example.com/twister.3gp/ RTSP/2.0\r\nCSeq: 4\r\nUser-Agent: PhonyClient/1.2\r\nRange: npt=30-\r\nSeek-Style: RAP\r\nSession: OccldOFFq23KwjYpAnBbUr\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 4\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:20:34 +0000\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nRange: npt=30-634.10\r\nSeek-Style: RAP\r\nRTP-Info: url=\"rtsp://example.com/twister.3gp/trackID=4\"\r\n   ssrc=0D12F123:seq=12345;rtptime=3450012,\r\n  url=\"rtsp://example.com/twister.3gp/trackID=1\"\r\n   ssrc=4F312DD8:seq=54321;rtptime=2876889\r\n\r\n",
+     "PAUSE rtsp://example.com/twister.3gp/ RTSP/2.0\r\nCSeq: 5\r\nUser-Agent: PhonyClient/1.2\r\nSession: OccldOFFq23KwjYpAnBbUr\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 5\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:20:35 +0000\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nRange: npt=30.87-634.10\r\n\r\n",
+     "PLAY rtsp://example.com/twister.3gp/ RTSP/2.0\r\nCSeq: 6\r\nUser-Agent: PhonyClient/1.2\r\nRange: npt=30.87-634.10\r\nSeek-Style: Next\r\nSession: OccldOFFq23KwjYpAnBbUr\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 6\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:22:13 +0000\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nRange: npt=30.87-634.10\r\nSeek-Style: Next\r\nRTP-Info: url=\"rtsp://example.com/twister.3gp/trackID=4\"\r\n   ssrc=0D12F123:seq=12555;rtptime=6330012,\r\n  url=\"rtsp://example.com/twister.3gp/trackID=1\"\r\n   ssrc=4F312DD8:seq=55021;rtptime=3132889\r\n\r\n",
+     "TEARDOWN rtsp://example.com/twister.3gp/ RTSP/2.0\r\nCSeq: 7\r\nUser-Agent: PhonyClient/1.2\r\nSession: OccldOFFq23KwjYpAnBbUr\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 7\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:31:53 +0000\r\n\r\n"]
+
+@test
+fn a1_messages_are_read()
+    test.assert_eq(check(a1()), 14)
+
+// RFC 7826 appendix A.2, Media on Demand Using Pipelining.
+fn a2() -> [Str]
+    ["DESCRIBE rtsp://example.com/twister.3gp RTSP/2.0\r\nCSeq: 1\r\nUser-Agent: PhonyClient/1.2\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 1\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:20:32 +0000\r\nContent-Type: application/sdp\r\nContent-Length: 280\r\nContent-Base: rtsp://example.com/twister.3gp/\r\nExpires: Fri, 20 Dec 2013 12:20:32 +0000\r\n\r\nv=0\r\no=- 2890844256 2890842807 IN IP4 192.0.2.5\r\ns=RTSP Session\r\ni=An Example of RTSP Session Usage\r\ne=adm@example.com\r\nc=IN IP4 0.0.0.0\r\na=control: *\r\na=range:npt=00:00:00-00:10:34.10\r\nt=0 0\r\nm=audio 0 RTP/AVP 0\r\na=control: trackID=1\r\nm=video 0 RTP/AVP 26\r\na=control: trackID=4\r\n",
+     "SETUP rtsp://example.com/twister.3gp/trackID=1 RTSP/2.0\r\nCSeq: 2\r\nUser-Agent: PhonyClient/1.2\r\nRequire: play.basic\r\nTransport: RTP/AVP;unicast;dest_addr=\":8000\"/\":8001\"\r\nAccept-Ranges: npt, smpte, clock\r\nPipelined-Requests: 7654\r\n\r\n",
+     "SETUP rtsp://example.com/twister.3gp/trackID=4 RTSP/2.0\r\nCSeq: 3\r\nUser-Agent: PhonyClient/1.2\r\nRequire: play.basic\r\nTransport: RTP/AVP;unicast;dest_addr=\":8002\"/\":8003\"\r\nAccept-Ranges: npt, smpte, clock\r\nPipelined-Requests: 7654\r\n\r\n",
+     "PLAY rtsp://example.com/twister.3gp/ RTSP/2.0\r\nCSeq: 4\r\nUser-Agent: PhonyClient/1.2\r\nRange: npt=0-\r\nSeek-Style: RAP\r\nPipelined-Requests: 7654\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 2\r\nServer: PhonyServer/1.0\r\nTransport: RTP/AVP;unicast;\r\n           dest_addr=\"192.0.2.53:8000\"/\"192.0.2.53:8001\";\r\n           src_addr=\"198.51.100.5:9000\"/\"198.51.100.5:9001\";\r\n           ssrc=93CB001E\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nExpires: Fri, 20 Dec 2013 12:20:32 +0000\r\nDate: Fri, 20 Dec 2013 10:20:32 +0000\r\nAccept-Ranges: npt\r\nPipelined-Requests: 7654\r\nMedia-Properties: Random-Access=0.2, Immutable, Unlimited\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 3\r\nServer: PhonyServer/1.0\r\nTransport: RTP/AVP;unicast;\r\n           dest_addr=\"192.0.2.53:8002\"/\"192.0.2.53:8003;\r\n           src_addr=\"198.51.100.5:9002\"/\"198.51.100.5:9003\";\r\n           ssrc=A813FC13\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nExpires: Sat, 21 Dec 2013 10:20:32 +0000\r\nDate: Fri, 20 Dec 2013 10:20:32 +0000\r\nAccept-Range: NPT\r\nPipelined-Requests: 7654\r\nMedia-Properties: Random-Access=0.8, Immutable, Unlimited\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 4\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:20:32 +0000\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nRange: npt=0-623.10\r\nSeek-Style: RAP\r\nRTP-Info: url=\"rtsp://example.com/twister.3gp/trackID=4\"\r\n   ssrc=0D12F123:seq=12345;rtptime=3450012,\r\n  url=\"rtsp://example.com/twister.3gp/trackID=1\"\r\n   ssrc=4F312DD8:seq=54321;rtptime=2876889\r\nPipelined-Requests: 7654\r\n\r\n"]
+
+@test
+fn a2_messages_are_read()
+    test.assert_eq(check(a2()), 8)
+
+// RFC 7826 appendix A.3, Secured Media Session for On-Demand Content.
+fn a3() -> [Str]
+    ["DESCRIBE rtsp://example.com/twister.3gp RTSP/2.0\r\nCSeq: 1\r\nUser-Agent: PhonyClient/1.2\r\n\r\n",
+     "RTSP/2.0 301 Moved Permanently\r\nCSeq: 1\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:25:32 +0000\r\nLocation: rtsps://example.com/twister.3gp\r\n\r\n",
+     "DESCRIBE rtsps://example.com/twister.3gp RTSP/2.0\r\nCSeq: 2\r\nUser-Agent: PhonyClient/1.2\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 2\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:25:33 +0000\r\nContent-Type: application/sdp\r\nContent-Length: 282\r\nContent-Base: rtsps://example.com/twister.3gp/\r\nExpires: Fri, 20 Dec 2013 12:25:33 +0000\r\n\r\nv=0\r\no=- 2890844256 2890842807 IN IP4 192.0.2.5\r\ns=RTSP Session\r\ni=An Example of RTSP Session Usage\r\ne=adm@example.com\r\nc=IN IP4 0.0.0.0\r\na=control: *\r\na=range:npt=00:00:00-00:10:34.10\r\nt=0 0\r\nm=audio 0 RTP/SAVP 0\r\na=control: trackID=1\r\nm=video 0 RTP/SAVP 26\r\na=control: trackID=4\r\n",
+     "SETUP rtsps://example.com/twister.3gp/trackID=1 RTSP/2.0\r\nCSeq: 3\r\nUser-Agent: PhonyClient/1.2\r\nRequire: play.basic\r\nTransport: RTP/SAVP;unicast;dest_addr=\":8000\"/\":8001\";\r\n   MIKEY=VGhpcyBpcyB0aGUgZmlyc3Qgc3RyZWFtcyBNSUtFWSBtZXNzYWdl\r\nAccept-Ranges: npt, smpte, clock\r\nPipelined-Requests: 7654\r\n\r\n",
+     "SETUP rtsps://example.com/twister.3gp/trackID=4 RTSP/2.0\r\nCSeq: 4\r\nUser-Agent: PhonyClient/1.2\r\nRequire: play.basic\r\nTransport: RTP/SAVP;unicast;dest_addr=\":8002\"/\":8003\";\r\n   MIKEY=TUlLRVkgZm9yIHN0cmVhbSB0d2lzdGVyLjNncC90cmFja0lEPTQ=\r\nAccept-Ranges: npt, smpte, clock\r\nPipelined-Requests: 7654\r\n\r\n",
+     "PLAY rtsps://example.com/twister.3gp/ RTSP/2.0\r\nCSeq: 5\r\nUser-Agent: PhonyClient/1.2\r\nRange: npt=0-\r\nSeek-Style: RAP\r\nPipelined-Requests: 7654\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 3\r\nServer: PhonyServer/1.0\r\nTransport: RTP/SAVP;unicast;\r\n   dest_addr=\"192.0.2.53:8000\"/\"192.0.2.53:8001\";\r\n   src_addr=\"198.51.100.5:9000\"/\"198.51.100.5:9001\";\r\n   ssrc=93CB001E;\r\n   MIKEY=TUlLRVkgUmVzcG9uc2UgdHdpc3Rlci4zZ3AvdHJhY2tJRD0x\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nExpires: Fri, 20 Dec 2013 12:25:34 +0000\r\nDate: Fri, 20 Dec 2013 10:25:34 +0000\r\nAccept-Ranges: npt\r\nPipelined-Requests: 7654\r\nMedia-Properties: Random-Access=0.2, Immutable, Unlimited\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 4\r\nServer: PhonyServer/1.0\r\nTransport: RTP/SAVP;unicast;\r\n   dest_addr=\"192.0.2.53:8002\"/\"192.0.2.53:8003;\r\n   src_addr=\"198.51.100.5:9002\"/\"198.51.100.5:9003\";\r\n   ssrc=A813FC13;\r\n   MIKEY=TUlLRVkgUmVzcG9uc2UgdHdpc3Rlci4zZ3AvdHJhY2tJRD00\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nExpires: Fri, 20 Dec 2013 12:25:34 +0000\r\nDate: Fri, 20 Dec 2013 10:25:34 +0000\r\nAccept-Range: NPT\r\nPipelined-Requests: 7654\r\nMedia-Properties: Random-Access=0.8, Immutable, Unlimited\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 5\r\nServer: PhonyServer/1.0\r\nDate: Fri, 20 Dec 2013 10:25:34 +0000\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nRange: npt=0-623.10\r\nSeek-Style: RAP\r\nRTP-Info: url=\"rtsps://example.com/twister.3gp/trackID=4\"\r\n   ssrc=0D12F123:seq=12345;rtptime=3450012,\r\n  url=\"rtsps://example.com/twister.3gp/trackID=1\"\r\n   ssrc=4F312DD8:seq=54321;rtptime=2876889;\r\nPipelined-Requests: 7654\r\n\r\n"]
+
+@test
+fn a3_messages_are_read()
+    test.assert_eq(check(a3()), 10)
+
+// RFC 7826 appendix A.4, Media on Demand (Unicast).
+fn a4() -> [Str]
+    ["SETUP rtsp://audio.example.com/twister/audio.en RTSP/2.0\r\nCSeq: 1\r\nUser-Agent: PhonyClient/1.2\r\nTransport: RTP/AVP/UDP;unicast;dest_addr=\":3056\"/\":3057\",\r\n           RTP/AVP/TCP;unicast;interleaved=0-1\r\nAccept-Ranges: npt, smpte, clock\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 1\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nTransport: RTP/AVP/UDP;unicast;\r\n           dest_addr=\"192.0.2.53:3056\"/\"192.0.2.53:3057\";\r\n           src_addr=\"198.51.100.5:5000\"/\"198.51.100.5:5001\"\r\nDate: Wed, 23 Jan 2013 15:35:12 +0000\r\nServer: PhonyServer/1.0\r\nExpires: Thu, 24 Jan 2013 15:35:12 +0000\r\nCache-Control: public\r\nAccept-Ranges: npt, smpte\r\nMedia-Properties: Random-Access=0.02, Immutable, Unlimited\r\n\r\n",
+     "SETUP rtsp://video.example.com/twister/video RTSP/2.0\r\nCSeq: 1\r\nUser-Agent: PhonyClient/1.2\r\nTransport: RTP/AVP/UDP;unicast;\r\n           dest_addr=\"192.0.2.53:3058\"/\"192.0.2.53:3059\",\r\n           RTP/AVP/TCP;unicast;interleaved=0-1\r\nAccept-Ranges: npt, smpte, clock\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 1\r\nSession: P5it3pMo6xHkjUcDrNkBjf\r\nTransport: RTP/AVP/UDP;unicast;\r\n   dest_addr=\"192.0.2.53:3058\"/\"192.0.2.53:3059\";\r\n   src_addr=\"198.51.100.5:5002\"/\"198.51.100.5:5003\"\r\nDate: Wed, 23 Jan 2013 15:35:12 +0000\r\nServer: PhonyServer/1.0\r\nCache-Control: public\r\nExpires: Thu, 24 Jan 2013 15:35:12 +0000\r\nAccept-Ranges: npt, smpte\r\nMedia-Properties: Random-Access=1.2, Immutable, Unlimited\r\n\r\n",
+     "PLAY rtsp://video.example.com/twister/video RTSP/2.0\r\nCSeq: 2\r\nUser-Agent: PhonyClient/1.2\r\nSession: P5it3pMo6xHkjUcDrNkBjf\r\nRange: smpte=0:10:00-\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 2\r\nSession: P5it3pMo6xHkjUcDrNkBjf\r\nRange: smpte=0:10:00-1:49:23\r\nSeek-Style: First-Prior\r\nRTP-Info: url=\"rtsp://video.example.com/twister/video\"\r\n          ssrc=A17E189D:seq=12312232;rtptime=78712811\r\nServer: PhonyServer/2.0\r\nDate: Wed, 23 Jan 2013 15:35:13 +0000\r\n\r\n",
+     "PLAY rtsp://audio.example.com/twister/audio.en RTSP/2.0\r\nCSeq: 2\r\nUser-Agent: PhonyClient/1.2\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nRange: smpte=0:10:00-\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 2\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nRange: smpte=0:10:00-1:49:23\r\nSeek-Style: First-Prior\r\nRTP-Info: url=\"rtsp://audio.example.com/twister/audio.en\"\r\n          ssrc=3D124F01:seq=876655;rtptime=1032181\r\nServer: PhonyServer/1.0\r\nDate: Wed, 23 Jan 2013 15:35:13 +0000\r\n\r\n",
+     "TEARDOWN rtsp://audio.example.com/twister/audio.en RTSP/2.0\r\nCSeq: 3\r\nUser-Agent: PhonyClient/1.2\r\nSession: OccldOFFq23KwjYpAnBbUr\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 3\r\nServer: PhonyServer/1.0\r\nDate: Wed, 23 Jan 2013 15:36:52 +0000\r\n\r\n",
+     "TEARDOWN rtsp://video.example.com/twister/video RTSP/2.0\r\nCSeq: 3\r\nUser-Agent: PhonyClient/1.2\r\nSession: P5it3pMo6xHkjUcDrNkBjf\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 3\r\nServer: PhonyServer/2.0\r\nDate: Wed, 23 Jan 2013 15:36:52 +0000\r\n\r\n"]
+
+@test
+fn a4_messages_are_read()
+    test.assert_eq(check(a4()), 12)
+
+// RFC 7826 appendix A.5, Single-Stream Container Files.
+fn a5() -> [Str]
+    ["DESCRIBE rtsp://foo.example.com/test.wav RTSP/2.0\r\nAccept: application/x-rtsp-mh, application/sdp\r\nCSeq: 1\r\nUser-Agent: PhonyClient/1.2\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 1\r\nContent-base: rtsp://foo.example.com/test.wav/\r\nContent-type: application/sdp\r\nContent-Length: 163\r\nServer: PhonyServer/1.0\r\nDate: Wed, 23 Jan 2013 15:36:52 +0000\r\nExpires: Thu, 24 Jan 2013 15:36:52 +0000\r\n\r\nv=0\r\no=- 872653257 872653257 IN IP4 192.0.2.5\r\ns=mu-law wave file\r\ni=audio test\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\na=control: *\r\nm=audio 0 RTP/AVP 0\r\na=control:streamid=0\r\n",
+     "SETUP rtsp://foo.example.com/test.wav/streamid=0 RTSP/2.0\r\nTransport: RTP/AVP/UDP;unicast;\r\n   dest_addr=\":6970\"/\":6971\";mode=\"PLAY\"\r\nCSeq: 2\r\nUser-Agent: PhonyClient/1.2\r\nAccept-Ranges: npt, smpte, clock\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nTransport: RTP/AVP/UDP;unicast;\r\n    dest_addr=\"192.0.2.53:6970\"/\"192.0.2.53:6971\";\r\n    src_addr=\"198.51.100.5:6970\"/\"198.51.100.5:6971\";\r\n    mode=\"PLAY\";ssrc=EAB98712\r\nCSeq: 2\r\nSession: NYkqQYKk0bb12BY3goyoyO\r\nExpires: Thu, 24 Jan 2013 15:36:52 +0000\r\nServer: PhonyServer/1.0\r\nDate: Wed, 23 Jan 2013 15:36:52 +0000\r\nAccept-Ranges: npt\r\nMedia-Properties: Random-Access=0.5, Immutable, Unlimited\r\n\r\n",
+     "PLAY rtsp://foo.example.com/test.wav/ RTSP/2.0\r\nCSeq: 3\r\nUser-Agent: PhonyClient/1.2\r\nSession: NYkqQYKk0bb12BY3goyoyO\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 3\r\nServer: PhonyServer/1.0\r\nDate: Wed, 23 Jan 2013 15:36:52 +0000\r\nSession: NYkqQYKk0bb12BY3goyoyO\r\nRange: npt=0-600\r\nSeek-Style: RAP\r\nRTP-Info: url=\"rtsp://foo.example.com/test.wav/streamid=0\"\r\n   ssrc=0D12F123:seq=981888;rtptime=3781123\r\n\r\n",
+     "PLAY rtsp://example.com/test.wav/streamid=0 RTSP/2.0\r\nCSeq: 3\r\nUser-Agent: PhonyClient/1.2\r\nSession: NYkqQYKk0bb12BY3goyoyO\r\n\r\n"]
+
+@test
+fn a5_messages_are_read()
+    test.assert_eq(check(a5()), 7)
+
+// RFC 7826 appendix A.6, Live Media Presentation Using Multicast.
+fn a6() -> [Str]
+    ["DESCRIBE rtsp://live.example.com/concert/audio RTSP/2.0\r\nCSeq: 1\r\nSupported: play.basic, play.scale\r\nUser-Agent: PhonyClient/1.2\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 1\r\nContent-Type: application/sdp\r\nContent-Length: 188\r\nServer: PhonyServer/1.0\r\nDate: Wed, 23 Jan 2013 15:36:52 +0000\r\nSupported: play.basic\r\n\r\nv=0\r\no=- 2890844526 2890842807 IN IP4 192.0.2.5\r\ns=RTSP Session\r\nt=0 0\r\nm=audio 3456 RTP/AVP 0\r\nc=IN IP4 233.252.0.54/16\r\na=control: rtsp://live.example.com/concert/audio\r\na=range:npt=0-\r\n",
+     "SETUP rtsp://live.example.com/concert/audio RTSP/2.0\r\nCSeq: 2\r\nTransport: RTP/AVP;multicast;\r\n     dest_addr=\"233.252.0.54:3456\"/\"233.252.0.54:3457\";ttl=16\r\nAccept-Ranges: npt, smpte, clock\r\nUser-Agent: PhonyClient/1.2\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 2\r\nServer: PhonyServer/1.0\r\nDate: Wed, 23 Jan 2013 15:36:52 +0000\r\nTransport: RTP/AVP;multicast;\r\n     dest_addr=\"233.252.0.54:3456\"/\"233.252.0.54:3457\";ttl=16\r\n     ;ssrc=4D12AB92/0DF876A3\r\nSession: qHj4jidpmF6zy9v9tNbtxr\r\nAccept-Ranges: npt, clock\r\nMedia-Properties: No-Seeking, Time-Progressing, Time-Duration=0\r\n\r\n",
+     "PLAY rtsp://live.example.com/concert/audio RTSP/2.0\r\nCSeq: 3\r\nSession: qHj4jidpmF6zy9v9tNbtxr\r\nUser-Agent: PhonyClient/1.2\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 3\r\nServer: PhonyServer/1.0\r\nDate: Wed, 23 Jan 2013 15:36:52 +0000\r\nSession: qHj4jidpmF6zy9v9tNbtxr\r\nSeek-Style: Next\r\nRange:npt=1256-\r\nRTP-Info: url=\"rtsp://live.example.com/concert/audio\"\r\n          ssrc=0D12F123:seq=1473; rtptime=80000\r\n\r\n"]
+
+@test
+fn a6_messages_are_read()
+    test.assert_eq(check(a6()), 6)
+
+// RFC 7826 appendix A.7, Capability Negotiation.
+fn a7() -> [Str]
+    ["OPTIONS rtsp://media.example.com/movie/twister.3gp RTSP/2.0\r\nCSeq: 1\r\nSupported: play.basic, play.scale\r\nUser-Agent: PhonyClient/1.2\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 1\r\nPublic:OPTIONS,SETUP,PLAY,PAUSE,TEARDOWN,DESCRIBE,GET_PARAMETER\r\nAllow: OPTIONS, SETUP, PLAY, PAUSE, TEARDOWN, DESCRIBE\r\nServer: PhonyServer/2.0\r\nSupported: play.basic, play.scale, com.example.flight\r\n\r\n",
+     "SETUP rtsp://media.example.com/twister.3gp/trackID=1 RTSP/2.0\r\nCSeq: 3\r\nUser-Agent: PhonyClient/1.2\r\nTransport: RTP/AVP/UDP;unicast;\r\n           dest_addr=\"192.0.2.53:3056\"/\"192.0.2.53:3057\",\r\n           RTP/AVP/TCP;unicast;interleaved=0-1\r\nRequire: play.scale\r\nAccept-Ranges: npt, smpte, clock\r\nUser-Agent: PhonyClient/1.2\r\n\r\n",
+     "RTSP/2.0 200 OK\r\nCSeq: 3\r\nSession: OccldOFFq23KwjYpAnBbUr\r\nTransport: RTP/AVP/UDP;unicast;\r\n   dest_addr=\"192.0.2.53:3056\"/\"192.0.2.53:3057\";\r\n   src_addr=\"198.51.100.5:5000\"/\"198.51.100.5:5001\"\r\nServer: PhonyServer/2.0\r\nAccept-Ranges: npt, smpte\r\nMedia-Properties: Random-Access=0.8, Immutable, Unlimited\r\n\r\n"]
+
+@test
+fn a7_messages_are_read()
+    test.assert_eq(check(a7()), 4)
+
+// RFC 2326 section 14.1, Media on Demand (Unicast).
+fn s141() -> [Str]
+    ["SETUP rtsp://audio.example.com/twister/audio.en RTSP/1.0\r\nCSeq: 1\r\nTransport: RTP/AVP/UDP;unicast;client_port=3056-3057\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 1\r\nSession: 12345678\r\nTransport: RTP/AVP/UDP;unicast;client_port=3056-3057;\r\n           server_port=5000-5001\r\n\r\n",
+     "SETUP rtsp://video.example.com/twister/video RTSP/1.0\r\nCSeq: 1\r\nTransport: RTP/AVP/UDP;unicast;client_port=3058-3059\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 1\r\nSession: 23456789\r\nTransport: RTP/AVP/UDP;unicast;client_port=3058-3059;\r\n           server_port=5002-5003\r\n\r\n",
+     "PLAY rtsp://video.example.com/twister/video RTSP/1.0\r\nCSeq: 2\r\nSession: 23456789\r\nRange: smpte=0:10:00-\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: 23456789\r\nRange: smpte=0:10:00-0:20:00\r\nRTP-Info: url=rtsp://video.example.com/twister/video;\r\n  seq=12312232;rtptime=78712811\r\n\r\n",
+     "PLAY rtsp://audio.example.com/twister/audio.en RTSP/1.0\r\nCSeq: 2\r\nSession: 12345678\r\nRange: smpte=0:10:00-\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: 12345678\r\nRange: smpte=0:10:00-0:20:00\r\nRTP-Info: url=rtsp://audio.example.com/twister/audio.en;\r\n  seq=876655;rtptime=1032181\r\n\r\n",
+     "TEARDOWN rtsp://audio.example.com/twister/audio.en RTSP/1.0\r\nCSeq: 3\r\nSession: 12345678\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 3\r\n\r\n",
+     "TEARDOWN rtsp://video.example.com/twister/video RTSP/1.0\r\nCSeq: 3\r\nSession: 23456789\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 3\r\n\r\n"]
+
+@test
+fn s141_messages_are_read()
+    test.assert_eq(check(s141()), 12)
+
+// RFC 2326 section 14.2, Streaming of a Container file.
+fn s142() -> [Str]
+    ["DESCRIBE rtsp://foo/twister RTSP/1.0\r\nCSeq: 1\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Type: application/sdp\r\nContent-Length: 255\r\n\r\nv=0\r\no=- 2890844256 2890842807 IN IP4 172.16.2.93\r\ns=RTSP Session\r\ni=An Example of RTSP Session Usage\r\na=control:rtsp://foo/twister\r\nt=0 0\r\nm=audio 0 RTP/AVP 0\r\na=control:rtsp://foo/twister/audio\r\nm=video 0 RTP/AVP 26\r\na=control:rtsp://foo/twister/video\r\n",
+     "SETUP rtsp://foo/twister/audio RTSP/1.0\r\nCSeq: 2\r\nTransport: RTP/AVP;unicast;client_port=8000-8001\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: RTP/AVP;unicast;client_port=8000-8001;\r\n           server_port=9000-9001\r\nSession: 12345678\r\n\r\n",
+     "SETUP rtsp://foo/twister/video RTSP/1.0\r\nCSeq: 3\r\nTransport: RTP/AVP;unicast;client_port=8002-8003\r\nSession: 12345678\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 3\r\nTransport: RTP/AVP;unicast;client_port=8002-8003;\r\n           server_port=9004-9005\r\nSession: 12345678\r\n\r\n",
+     "PLAY rtsp://foo/twister RTSP/1.0\r\nCSeq: 4\r\nRange: npt=0-\r\nSession: 12345678\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 4\r\nSession: 12345678\r\nRTP-Info: url=rtsp://foo/twister/video;\r\n  seq=9810092;rtptime=3450012\r\n\r\n",
+     "PAUSE rtsp://foo/twister/video RTSP/1.0\r\nCSeq: 5\r\nSession: 12345678\r\n\r\n",
+     "RTSP/1.0 460 Only aggregate operation allowed\r\nCSeq: 5\r\n\r\n",
+     "PAUSE rtsp://foo/twister RTSP/1.0\r\nCSeq: 6\r\nSession: 12345678\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 6\r\nSession: 12345678\r\n\r\n",
+     "SETUP rtsp://foo/twister RTSP/1.0\r\nCSeq: 7\r\nTransport: RTP/AVP;unicast;client_port=10000\r\n\r\n",
+     "RTSP/1.0 459 Aggregate operation not allowed\r\nCSeq: 7\r\n\r\n"]
+
+@test
+fn s142_messages_are_read()
+    test.assert_eq(check(s142()), 14)
+
+// RFC 2326 section 14.4, Live Media Presentation Using Multicast.
+fn s144() -> [Str]
+    ["DESCRIBE rtsp://live.example.com/concert/audio RTSP/1.0\r\nCSeq: 1\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Type: application/sdp\r\nContent-Length: 165\r\n\r\nv=0\r\no=- 2890844526 2890842807 IN IP4 192.16.24.202\r\ns=RTSP Session\r\nm=audio 3456 RTP/AVP 0\r\na=control:rtsp://live.example.com/concert/audio\r\nc=IN IP4 224.2.0.1/16\r\n",
+     "SETUP rtsp://live.example.com/concert/audio RTSP/1.0\r\nCSeq: 2\r\nTransport: RTP/AVP;multicast\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: RTP/AVP;multicast;destination=224.2.0.1;\r\n           port=3456-3457;ttl=16\r\nSession: 0456804596\r\n\r\n",
+     "PLAY rtsp://live.example.com/concert/audio RTSP/1.0\r\nCSeq: 3\r\nSession: 0456804596\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 3\r\nSession: 0456804596\r\n\r\n"]
+
+@test
+fn s144_messages_are_read()
+    test.assert_eq(check(s144()), 6)
+
+// RFC 2326 section 14.5, Playing media into an existing session.
+fn s145() -> [Str]
+    ["DESCRIBE rtsp://server.example.com/demo/548/sound RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n",
+     "RTSP/1.0 200 1 OK\r\nContent-type: application/sdp\r\nContent-Length: 110\r\n\r\nv=0\r\no=- 2890844526 2890842807 IN IP4 192.16.24.202\r\ns=RTSP Session\r\ni=See above\r\nt=0 0\r\nm=audio 0 RTP/AVP 0\r\n",
+     "SETUP rtsp://server.example.com/demo/548/sound RTSP/1.0\r\nCSeq: 2\r\nTransport: RTP/AVP;multicast;destination=225.219.201.15;\r\n           port=7000-7001;ttl=127\r\nConference: 199702170042.SAA08642@obiwan.arl.wustl.edu%20Starr\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: RTP/AVP;multicast;destination=225.219.201.15;\r\n           port=7000-7001;ttl=127\r\nSession: 91389234234\r\nConference: 199702170042.SAA08642@obiwan.arl.wustl.edu%20Starr\r\n\r\n",
+     "PLAY rtsp://server.example.com/demo/548/sound RTSP/1.0\r\nCSeq: 3\r\nSession: 91389234234\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 3\r\n\r\n"]
+
+@test
+fn s145_messages_are_read()
+    test.assert_eq(check(s145()), 6)
+
+// RFC 2326 section 14.6, Recording.
+fn s146() -> [Str]
+    ["ANNOUNCE rtsp://server.example.com/meeting RTSP/1.0\r\nCSeq: 90\r\nContent-Type: application/sdp\r\nContent-Length: 472\r\n\r\nv=0\r\no=camera1 3080117314 3080118787 IN IP4 195.27.192.36\r\ns=IETF Meeting, Munich - 1\r\ni=The thirty-ninth IETF meeting will be held in Munich, Germany\r\nu=http://www.ietf.org/meetings/Munich.html\r\ne=IETF Channel 1 <ietf39-mbone@uni-koeln.de>\r\np=IETF Channel 1 +49-172-2312 451\r\nc=IN IP4 224.0.1.11/127\r\nt=3080271600 3080703600\r\na=tool:sdr v2.4a6\r\na=type:test\r\nm=audio 21010 RTP/AVP 5\r\nc=IN IP4 224.0.1.11/127\r\na=ptime:40\r\nm=video 61010 RTP/AVP 31\r\nc=IN IP4 224.0.1.12/127\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 90\r\n\r\n",
+     "SETUP rtsp://server.example.com/meeting/audiotrack RTSP/1.0\r\nCSeq: 91\r\nTransport: RTP/AVP;multicast;destination=224.0.1.11;\r\n           port=21010-21011;mode=record;ttl=127\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 91\r\nSession: 50887676\r\nTransport: RTP/AVP;multicast;destination=224.0.1.11;\r\n           port=21010-21011;mode=record;ttl=127\r\n\r\n",
+     "SETUP rtsp://server.example.com/meeting/videotrack RTSP/1.0\r\nCSeq: 92\r\nSession: 50887676\r\nTransport: RTP/AVP;multicast;destination=224.0.1.12;\r\n           port=61010-61011;mode=record;ttl=127\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 92\r\nTransport: RTP/AVP;multicast;destination=224.0.1.12;\r\n           port=61010-61011;mode=record;ttl=127\r\n\r\n",
+     "RECORD rtsp://server.example.com/meeting RTSP/1.0\r\nCSeq: 93\r\nSession: 50887676\r\nRange: clock=19961110T1925-19961110T2015\r\n\r\n",
+     "RTSP/1.0 200 OK\r\nCSeq: 93\r\n\r\n"]
+
+@test
+fn s146_messages_are_read()
+    test.assert_eq(check(s146()), 8)
