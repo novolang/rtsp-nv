@@ -1,0 +1,589 @@
+// rtspmsg.nv — the RTSP message of RFC 7826 section 7 (RTSP 2.0) and RFC 2326
+// section 4 (RTSP 1.0), read and written as bytes.
+//
+// A request's start line is `Method SP Request-URI SP RTSP/M.m` and a
+// response's is `RTSP/M.m SP Status-Code SP Reason-Phrase`; headers follow, an
+// empty line, and a body whose length is the Content-Length.  Both versions
+// share this form, so one reader serves both; `major` and `minor` say which one a
+// message is.  What differs between the versions is above the grammar:
+//
+//   RTSP 1.0 (RFC 2326)                        RTSP 2.0 (RFC 7826)
+//   methods ANNOUNCE and RECORD                PLAY_NOTIFY in their place; REDIRECT
+//   ANNOUNCE, REDIRECT: server requests        for both directions' use is the server's
+//   Transport: client_port, server_port        Transport: dest_addr, src_addr in quotes
+//   Session timeout in the Session header     the same, `timeout=` in seconds
+//   no Supported, Require is for features     Supported, Require, Proxy-Require and
+//   the server must know                      Unsupported negotiate features
+//   status 451 to 463, 551                    adds 464 to 466, 470 to 472, 560 to 562
+//   Range: npt, smpte, clock                  Range: npt, smpte, clock; Seek-Style
+//
+// The reader puts a header name in the spelling the RFCs use and unfolds a
+// continuation line (RFC 7826 section 4.2: a line that begins with a space or a
+// tab continues the line before it).  A header that occurs more than once keeps
+// every occurrence in order; `header_list` joins the occurrences of a header
+// whose value is a comma-separated list and splits them at commas outside quotes.
+// A line is ended by CRLF; a bare LF does not end one.
+
+use std.bytes
+use std.str
+use rtsperr
+use rtspstr
+
+// One header line.
+pub struct RtspHeader
+    // The name in the spelling of the RFCs.
+    name: Str
+    // The value, trimmed.
+    value: Str
+
+// A request or a response.
+pub struct RtspMessage
+    is_request: Bool
+    // The method of a request, as written.
+    method: Str
+    // The Request-URI of a request, as written; "*" is allowed.
+    uri: Str
+    // The status code of a response.
+    status: Int
+    // The reason phrase of a response.
+    reason: Str
+    // The version: 1 or 2.
+    major: Int
+    // The minor version: 0.
+    minor: Int
+    headers: [RtspHeader]
+    body: Bytes
+
+// The Session header: an identifier and the timeout.
+pub struct RtspSessionId
+    id: Str
+    // The timeout in seconds; 60 when the header has none (RFC 7826 section 18.49).
+    timeout: Int
+
+// The seconds a session lasts when the Session header names no timeout.
+pub const RTSP_DEFAULT_TIMEOUT = 60
+
+// The methods of RTSP 2.0, RFC 7826 section 13.
+pub fn methods_v2() -> [Str]
+    ["DESCRIBE", "GET_PARAMETER", "OPTIONS", "PAUSE", "PLAY", "PLAY_NOTIFY", "REDIRECT", "SETUP", "SET_PARAMETER", "TEARDOWN"]
+
+// The methods of RTSP 1.0, RFC 2326 section 10.
+pub fn methods_v1() -> [Str]
+    ["DESCRIBE", "ANNOUNCE", "GET_PARAMETER", "OPTIONS", "PAUSE", "PLAY", "RECORD", "REDIRECT", "SETUP", "SET_PARAMETER", "TEARDOWN"]
+
+// Whether `method` is a method the version `major` defines.
+//
+// ```novo
+// use rtspmsg
+//
+// fn main() [io]
+//     println("${rtspmsg.method_known(1, "RECORD")} ${rtspmsg.method_known(2, "RECORD")} ${rtspmsg.method_known(2, "PLAY_NOTIFY")}")   // true false true
+// ```
+pub fn method_known(major: Int, method: Str) -> Bool
+    var all = methods_v2()
+    if major == 1
+        all = methods_v1()
+    for m in all
+        if m == method
+            return true
+    false
+
+fn known_names() -> [Str]
+    ["Accept", "Accept-Credentials", "Accept-Encoding", "Accept-Language", "Accept-Ranges", "Allow",
+     "Authentication-Info", "Authorization", "Bandwidth", "Blocksize", "Cache-Control", "Conference", "Connection",
+     "Connection-Credentials", "Content-Base", "Content-Encoding", "Content-Language", "Content-Length",
+     "Content-Location", "Content-Type", "CSeq", "Date", "Expires", "From", "If-Match", "If-Modified-Since",
+     "If-None-Match", "Last-Modified", "Location", "Media-Properties", "Media-Range", "MTag", "Notify-Reason",
+     "Pipelined-Requests", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Require", "Proxy-Supported",
+     "Public", "Range", "Referrer", "Request-Status", "Require", "Retry-After", "RTP-Info", "Scale", "Seek-Style",
+     "Server", "Session", "Speed", "Supported", "Terminate-Reason", "Timestamp", "Transport", "Unsupported",
+     "User-Agent", "Via", "WWW-Authenticate"]
+
+// The spelling of a header name that the RFCs use, or the name as written.
+//
+// ```novo
+// use rtspmsg
+//
+// fn main() [io]
+//     println("${rtspmsg.canonical("cseq")} ${rtspmsg.canonical("RTP-INFO")} ${rtspmsg.canonical("X-Odd")}")   // CSeq RTP-Info X-Odd
+// ```
+pub fn canonical(name: Str) -> Str
+    let n = str.lower(name)
+    for k in known_names()
+        if str.lower(k) == n
+            return k
+    name
+
+// A header made of its parts.
+//
+// ```novo
+// use rtspmsg
+//
+// fn main() [io]
+//     println(rtspmsg.header_of("cseq", "1").name)   // CSeq
+// ```
+pub fn header_of(name: Str, value: Str) -> RtspHeader
+    RtspHeader { name: canonical(name), value: value }
+
+// A request of RTSP version `major`.0.
+//
+// ```novo
+// use std.bytes
+// use rtspmsg
+//
+// fn main() [io]
+//     let m = rtspmsg.request("OPTIONS", "*", 2, [rtspmsg.header_of("CSeq", "1")], bytes.from_str(""))
+//     println("${m.method} ${m.major}.${m.minor}")   // OPTIONS 2.0
+// ```
+pub fn request(method: Str, uri: Str, major: Int, headers: [RtspHeader], body: Bytes) -> RtspMessage
+    RtspMessage { is_request: true, method: method, uri: uri, status: 0, reason: "", major: major, minor: 0,
+                  headers: headers, body: body }
+
+// A response of RTSP version `major`.0.
+//
+// ```novo
+// use std.bytes
+// use rtspmsg
+//
+// fn main() [io]
+//     let m = rtspmsg.response(454, 1, [], bytes.from_str(""))
+//     println("${m.status} ${m.reason}")   // 454 Session Not Found
+// ```
+pub fn response(status: Int, major: Int, headers: [RtspHeader], body: Bytes) -> RtspMessage
+    RtspMessage { is_request: false, method: "", uri: "", status: status, reason: reason_of(status), major: major,
+                  minor: 0, headers: headers, body: body }
+
+// The reason phrase of a status code.  The table is the union of RFC 2326
+// section 7.1.1 and RFC 7826 section 17: the codes both versions share carry one
+// phrase, 2.0 adds 464 to 466, 470 to 472 and 560 to 562, and 1.0 has 452, 453
+// and 462 with the sense 7826 section 17 notes.  Another code is "Unknown".
+//
+// ```novo
+// use rtspmsg
+//
+// fn main() [io]
+//     println("${rtspmsg.reason_of(200)} / ${rtspmsg.reason_of(461)} / ${rtspmsg.reason_of(299)}")   // OK / Unsupported Transport / Unknown
+// ```
+pub fn reason_of(status: Int) -> Str
+    match status
+        100 => "Continue"
+        200 => "OK"
+        201 => "Created"
+        250 => "Low on Storage Space"
+        300 => "Multiple Choices"
+        301 => "Moved Permanently"
+        302 => "Found"
+        303 => "See Other"
+        304 => "Not Modified"
+        305 => "Use Proxy"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        402 => "Payment Required"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        406 => "Not Acceptable"
+        407 => "Proxy Authentication Required"
+        408 => "Request Timeout"
+        410 => "Gone"
+        411 => "Length Required"
+        412 => "Precondition Failed"
+        413 => "Request Message Body Too Large"
+        414 => "Request-URI Too Long"
+        415 => "Unsupported Media Type"
+        451 => "Parameter Not Understood"
+        452 => "Conference Not Found"
+        453 => "Not Enough Bandwidth"
+        454 => "Session Not Found"
+        455 => "Method Not Valid In This State"
+        456 => "Header Field Not Valid for Resource"
+        457 => "Invalid Range"
+        458 => "Parameter Is Read-Only"
+        459 => "Aggregate Operation Not Allowed"
+        460 => "Only Aggregate Operation Allowed"
+        461 => "Unsupported Transport"
+        462 => "Destination Unreachable"
+        463 => "Destination Prohibited"
+        464 => "Data Transport Not Ready Yet"
+        465 => "Notification Reason Unknown"
+        466 => "Key Management Error"
+        470 => "Connection Authorization Required"
+        471 => "Connection Credentials Not Accepted"
+        472 => "Failure to Establish Secure Connection"
+        500 => "Internal Server Error"
+        501 => "Not Implemented"
+        502 => "Bad Gateway"
+        503 => "Service Unavailable"
+        504 => "Gateway Timeout"
+        505 => "RTSP Version Not Supported"
+        551 => "Option Not Supported"
+        553 => "Proxy Unavailable"
+        560 => "Proxy Unavailable"
+        561 => "Proxy Unavailable"
+        562 => "Proxy Unavailable"
+        _   => "Unknown"
+
+// ── Headers ───────────────────────────────────────────────────────────────
+
+// The values of the headers called `name`, in order.
+//
+// ```novo
+// use std.bytes
+// use rtspmsg
+//
+// fn main() [io]
+//     let m = rtspmsg.request("OPTIONS", "*", 2, [rtspmsg.header_of("Require", "a"), rtspmsg.header_of("require", "b")], bytes.from_str(""))
+//     println("${list.len(rtspmsg.header_values(m, "Require"))}")   // 2
+// ```
+pub fn header_values(m: RtspMessage, name: Str) -> [Str]
+    let want = canonical(name)
+    var out: [Str] = []
+    for h in m.headers
+        if h.name == want
+            list.push(out, h.value)
+    out
+
+// The value of the first header called `name`, or None.
+//
+// ```novo
+// use std.bytes
+// use rtspmsg
+//
+// fn main() [io]
+//     let m = rtspmsg.request("OPTIONS", "*", 2, [rtspmsg.header_of("CSeq", "7")], bytes.from_str(""))
+//     println("${rtspmsg.header_value(m, "cseq") ?? "-"} ${rtspmsg.header_value(m, "Session") ?? "-"}")   // 7 -
+// ```
+pub fn header_value(m: RtspMessage, name: Str) -> ?Str
+    let want = canonical(name)
+    for h in m.headers
+        if h.name == want
+            return Some(h.value)
+    None
+
+// Whether the message has a header called `name`.
+//
+// ```novo
+// use rtspmsg
+//
+// fn main() [io]
+//     println("${rtspmsg.has_header(rtspmsg.request("OPTIONS", "*", 2, [], bytes.from_str("")), "CSeq")}")   // false
+// ```
+pub fn has_header(m: RtspMessage, name: Str) -> Bool
+    let want = canonical(name)
+    for h in m.headers
+        if h.name == want
+            return true
+    false
+
+// The elements of the header `name`, over all its lines: each value split at the
+// commas that are outside quotes and brackets.  For Public, Require, Supported,
+// Unsupported, Accept-Ranges, Transport and RTP-Info.
+//
+// ```novo
+// use std.bytes
+// use rtspmsg
+//
+// fn main() [io]
+//     let m = rtspmsg.request("OPTIONS", "*", 2, [rtspmsg.header_of("Public", "OPTIONS, PLAY"), rtspmsg.header_of("Public", "TEARDOWN")], bytes.from_str(""))
+//     println("${list.len(rtspmsg.header_list(m, "Public"))}")   // 3
+// ```
+pub fn header_list(m: RtspMessage, name: Str) -> [Str]
+    var out: [Str] = []
+    for v in header_values(m, name)
+        for piece in rtspstr.split_top(v, 44)
+            if str.len(piece) > 0
+                list.push(out, piece)
+    out
+
+// A copy of the message with all the headers called `name` taken out.
+//
+// ```novo
+// use std.bytes
+// use rtspmsg
+//
+// fn main() [io]
+//     let m = rtspmsg.request("OPTIONS", "*", 2, [rtspmsg.header_of("CSeq", "7")], bytes.from_str(""))
+//     println("${list.len(rtspmsg.remove_header(m, "CSeq").headers)}")   // 0
+// ```
+pub fn remove_header(m: RtspMessage, name: Str) -> RtspMessage
+    let want = canonical(name)
+    var hs: [RtspHeader] = []
+    for h in m.headers
+        if h.name != want
+            list.push(hs, h)
+    RtspMessage { is_request: m.is_request, method: m.method, uri: m.uri, status: m.status, reason: m.reason,
+                  major: m.major, minor: m.minor, headers: hs, body: m.body }
+
+// A copy of the message in which the header `name` has the one value `value`, in
+// the place of the first such header, or at the end when there was none.
+//
+// ```novo
+// use std.bytes
+// use rtspmsg
+//
+// fn main() [io]
+//     let m = rtspmsg.request("OPTIONS", "*", 2, [rtspmsg.header_of("CSeq", "7")], bytes.from_str(""))
+//     println(rtspmsg.header_value(rtspmsg.set_header(m, "CSeq", "8"), "CSeq") ?? "-")   // 8
+// ```
+pub fn set_header(m: RtspMessage, name: Str, value: Str) -> RtspMessage
+    let want = canonical(name)
+    var hs: [RtspHeader] = []
+    var done = false
+    for h in m.headers
+        if h.name == want
+            if not done
+                list.push(hs, RtspHeader { name: want, value: value })
+                done = true
+        else
+            list.push(hs, h)
+    if not done
+        list.push(hs, RtspHeader { name: want, value: value })
+    RtspMessage { is_request: m.is_request, method: m.method, uri: m.uri, status: m.status, reason: m.reason,
+                  major: m.major, minor: m.minor, headers: hs, body: m.body }
+
+// A copy of the message with another body, a Content-Type and a Content-Length
+// that agrees.
+//
+// ```novo
+// use std.bytes
+// use rtspmsg
+//
+// fn main() [io]
+//     let m = rtspmsg.with_body(rtspmsg.request("ANNOUNCE", "*", 1, [], bytes.from_str("")), "application/sdp", bytes.from_str("v=0"))
+//     println("${rtspmsg.header_value(m, "Content-Length") ?? "-"}")   // 3
+// ```
+pub fn with_body(m: RtspMessage, content_type: Str, body: Bytes) -> RtspMessage
+    let a = set_header(m, "Content-Type", content_type)
+    let b = set_header(a, "Content-Length", str.from_int(bytes.len(body)))
+    RtspMessage { is_request: b.is_request, method: b.method, uri: b.uri, status: b.status, reason: b.reason,
+                  major: b.major, minor: b.minor, headers: b.headers, body: body }
+
+// The body as text.
+//
+// ```novo
+// use std.bytes
+// use rtspmsg
+//
+// fn main() [io]
+//     println(rtspmsg.body_text(rtspmsg.request("SET_PARAMETER", "x", 2, [], bytes.from_str("a: b"))))   // a: b
+// ```
+pub fn body_text(m: RtspMessage) -> Str
+    bytes.to_str(m.body)
+
+// The CSeq of a message.  Answers `RtspNoHeader` when there is none and
+// `RtspBadField` when it is not a number.
+//
+// ```novo
+// use rtspmsg
+//
+// fn main() [io]
+//     println("${rtspmsg.cseq(rtspmsg.request("OPTIONS", "*", 2, [rtspmsg.header_of("CSeq", "12")], bytes.from_str("")))!}")   // 12
+// ```
+pub fn cseq(m: RtspMessage) -> Result<Int, RtspError>
+    match header_value(m, "CSeq")
+        None    => Err(RtspNoHeader("CSeq"))
+        Some(v) =>
+            let n = rtspstr.number(v)
+            if n < 0
+                return Err(RtspBadField(v))
+            Ok(n)
+
+// Read the Session header: `id` or `id;timeout=seconds`.  Answers None when
+// there is none or its identifier is empty.
+//
+// ```novo
+// use std.bytes
+// use rtspmsg
+//
+// fn main() [io]
+//     let m = rtspmsg.request("PLAY", "x", 1, [rtspmsg.header_of("Session", "12345678;timeout=90")], bytes.from_str(""))
+//     let s = rtspmsg.session(m)!
+//     println("${s.id} ${s.timeout}")   // 12345678 90
+// ```
+pub fn session(m: RtspMessage) -> ?RtspSessionId
+    match header_value(m, "Session")
+        None    => None
+        Some(v) =>
+            let parts = rtspstr.split_top(v, 59)
+            if str.len(parts[0]) == 0
+                return None
+            var timeout = RTSP_DEFAULT_TIMEOUT
+            for i in 1..list.len(parts)
+                let p = parts[i]
+                if str.starts_with(str.lower(p), "timeout=")
+                    let t = rtspstr.number(str.trim(str.slice(p, 8, str.len(p))))
+                    if t >= 0
+                        timeout = t
+            Some(RtspSessionId { id: parts[0], timeout: timeout })
+
+// ── Reading ───────────────────────────────────────────────────────────────
+
+fn head_end(data: Bytes) -> Int
+    match bytes.find(data, bytes.from_str("\r\n\r\n"), 0)
+        None    => -1
+        Some(i) => i
+
+fn unfold(lines: [Str]) -> [Str]
+    var out: [Str] = []
+    for l in lines
+        let c = str.byte_at_or(l, 0, 0)
+        if (c == 32 or c == 9) and list.len(out) > 0
+            let last = list.len(out) - 1
+            out[last] = out[last] + " " + str.trim(l)
+        else
+            list.push(out, l)
+    out
+
+// Read `RTSP/M.m`: the major version, or -1.
+fn version_of(text: Str) -> Int
+    if not str.starts_with(text, "RTSP/") or str.len(text) != 8 or str.byte_at_or(text, 6, 0) != 46
+        return -1
+    let major = str.byte_at_or(text, 5, 0) - 48
+    let minor = str.byte_at_or(text, 7, 0) - 48
+    if major < 1 or major > 9 or minor < 0 or minor > 9
+        return -1
+    major * 10 + minor
+
+fn parse_start(line: Str) -> Result<RtspMessage, RtspError>
+    let parts = str.split(line, " ")
+    if str.starts_with(line, "RTSP/")
+        if list.len(parts) < 2 or version_of(parts[0]) < 0 or str.len(parts[1]) != 3
+            return Err(RtspBadStartLine(line))
+        let code = rtspstr.number(parts[1])
+        if code < 100 or code > 599
+            return Err(RtspBadStartLine(line))
+        let v = version_of(parts[0])
+        var reason = ""
+        if list.len(parts) > 2
+            reason = str.join(list.slice(parts, 2, list.len(parts)), " ")
+        return Ok(RtspMessage { is_request: false, method: "", uri: "", status: code, reason: reason, major: v / 10,
+                                minor: v % 10, headers: [], body: bytes.from_str("") })
+    if list.len(parts) != 3 or not rtspstr.is_token(parts[0]) or str.len(parts[1]) == 0 or version_of(parts[2]) < 0
+        return Err(RtspBadStartLine(line))
+    let v = version_of(parts[2])
+    Ok(RtspMessage { is_request: true, method: parts[0], uri: parts[1], status: 0, reason: "", major: v / 10,
+                     minor: v % 10, headers: [], body: bytes.from_str("") })
+
+// Read a message from the octets of one message, as `frame_length` cut it.  The
+// headers must end with an empty line.  A Content-Length longer than what
+// follows is `RtspBadLength`; a shorter one cuts the body; two that differ are
+// refused.  A message with no Content-Length has the rest as its body.
+//
+// ```novo
+// use std.bytes
+// use rtspmsg
+//
+// fn main() [io]
+//     let text = "OPTIONS * RTSP/2.0\r\nCSeq: 1\r\nUser-Agent: x\r\n\r\n"
+//     match rtspmsg.parse(bytes.from_str(text))
+//         Ok(m)  => println("${m.method} ${m.major} ${rtspmsg.header_value(m, "user-agent") ?? "-"}")   // OPTIONS 2 x
+//         Err(e) => println(e.message())
+// ```
+pub fn parse(data: Bytes) -> Result<RtspMessage, RtspError>
+    let he = head_end(data)
+    if he < 0
+        return Err(RtspBadStartLine("no empty line ends the headers"))
+    let lines = unfold(str.split(bytes.to_str(bytes.slice(data, 0, he)), "\r\n"))
+    let start = parse_start(lines[0])!
+    var hs: [RtspHeader] = []
+    for i in 1..list.len(lines)
+        let line = lines[i]
+        let co = str.index(line, ":") ?? -1
+        if co < 1
+            return Err(RtspBadHeader(line))
+        let raw = str.trim(str.slice(line, 0, co))
+        if not rtspstr.is_token(raw)
+            return Err(RtspBadHeader(line))
+        list.push(hs, RtspHeader { name: canonical(raw), value: str.trim(str.slice(line, co + 1, str.len(line))) })
+    var body = bytes.slice(data, he + 4, bytes.len(data))
+    var cl = -1
+    for h in hs
+        if h.name == "Content-Length"
+            let n = rtspstr.number(h.value)
+            if n < 0 or (cl >= 0 and n != cl)
+                return Err(RtspBadLength(h.value))
+            cl = n
+    if cl >= 0
+        if cl > bytes.len(body)
+            return Err(RtspBadLength(str.from_int(cl)))
+        body = bytes.slice(body, 0, cl)
+    Ok(RtspMessage { is_request: start.is_request, method: start.method, uri: start.uri, status: start.status,
+                     reason: start.reason, major: start.major, minor: start.minor, headers: hs, body: body })
+
+// ── Writing ───────────────────────────────────────────────────────────────
+
+fn head_text(m: RtspMessage) -> Str
+    var out = ""
+    let v = "RTSP/" + str.from_int(m.major) + "." + str.from_int(m.minor)
+    if m.is_request
+        out = m.method + " " + m.uri + " " + v + "\r\n"
+    else
+        out = v + " " + str.from_int(m.status) + " " + m.reason + "\r\n"
+    for h in m.headers
+        out = out + h.name + ": " + h.value + "\r\n"
+    if bytes.len(m.body) > 0 and not has_header(m, "Content-Length")
+        out = out + "Content-Length: " + str.from_int(bytes.len(m.body)) + "\r\n"
+    out + "\r\n"
+
+// The octets of a message.  A Content-Length is added when the message has a
+// body and no such header.
+//
+// ```novo
+// use std.bytes
+// use std.str
+// use rtspmsg
+//
+// fn main() [io]
+//     let m = rtspmsg.response(200, 2, [rtspmsg.header_of("CSeq", "1")], bytes.from_str(""))
+//     println(str.replace(bytes.to_str(rtspmsg.write(m)), "\r\n", "|"))   // RTSP/2.0 200 OK|CSeq: 1||
+// ```
+pub fn write(m: RtspMessage) -> Bytes
+    bytes.concat([bytes.from_str(head_text(m)), m.body])
+
+// ── Framing on a stream ───────────────────────────────────────────────────
+
+// The number of octets the first message in `buf` takes on a stream: its head,
+// the empty line and the Content-Length body (none when it has no Content-Length).
+// -1 when `buf` does not yet hold all of it.  `buf` must begin with a message,
+// not with an interleaved frame; `rtspframe` tells the two apart.
+//
+// ```novo
+// use rtspmsg
+//
+// fn main() [io]
+//     let text = "OPTIONS * RTSP/2.0\r\nCSeq: 1\r\nContent-Length: 2\r\n\r\nabXX"
+//     println("${rtspmsg.frame_length(bytes.from_str(text))!}")   // 52
+// ```
+pub fn frame_length(buf: Bytes) -> Result<Int, RtspError>
+    let he = head_end(buf)
+    if he < 0
+        return Ok(-1)
+    var cl = 0
+    for line in unfold(str.split(bytes.to_str(bytes.slice(buf, 0, he)), "\r\n"))
+        let co = str.index(line, ":") ?? -1
+        if co > 0 and canonical(str.trim(str.slice(line, 0, co))) == "Content-Length"
+            cl = rtspstr.number(str.trim(str.slice(line, co + 1, str.len(line))))
+            if cl < 0
+                return Err(RtspBadLength(line))
+    if bytes.len(buf) < he + 4 + cl
+        return Ok(-1)
+    Ok(he + 4 + cl)
+
+// Check a message that `parse` read: the version is 1 or 2, there is a CSeq that
+// is a number, and a request has a Request-URI.  Answers the first fault.
+//
+// ```novo
+// use std.bytes
+// use rtspmsg
+//
+// fn main() [io]
+//     let m = rtspmsg.request("OPTIONS", "*", 2, [], bytes.from_str(""))
+//     match rtspmsg.validate(m)
+//         Ok(_)  => println("valid")
+//         Err(e) => println(e.message())   // the message has no CSeq header
+// ```
+pub fn validate(m: RtspMessage) -> Result<Int, RtspError>
+    if m.major < 1 or m.major > 2
+        return Err(RtspBadStartLine("RTSP/" + str.from_int(m.major) + "." + str.from_int(m.minor)))
+    let _ = cseq(m)!
+    Ok(0)

@@ -1,0 +1,30 @@
+[package]
+name        = "rtsp-nv"
+version     = "0.1.0"
+description = "RTSP for novo-lang over bytes the caller moves: RFC 7826 (RTSP 2.0) and RFC 2326 (RTSP 1.0) messages, the Transport, Range, Session and RTP-Info headers, interleaved binary frames beside the text on a stream, digest (RFC 7616) and basic (RFC 7617) authentication, and a client session that describes, sets up media from the SDP, plays with a range, pauses, tears down and keeps the session alive. The server side is not implemented."
+license     = "Apache-2.0"
+stability   = "experimental"
+category    = "networking"
+layer       = "host"
+tags        = ["rtsp", "rfc7826", "rfc2326", "rtp", "streaming", "sdp", "digest", "basic", "interleaved", "sans-io", "state-machine"]
+repository  = "https://github.com/novolang/rtsp-nv"
+maintainers = ["novo-lang"]
+novo        = ">= 0.24.1"
+
+# The layer is `host`, as sip-nv's is, because the package allocates: a message
+# is text and lists, and the client keeps the media of a presentation in a list.
+# No function declares an effect; every time is a number of milliseconds the
+# caller measures, and every message is bytes the caller moves.
+
+# A library: no `main`, so `novo pkg build` type-checks and
+# effect-checks every module under `src/` and writes no binary.
+
+[docs.pages]
+"README.md" = "RTSP without a socket: messages, transport headers, frames and a client session"
+
+[dependencies]
+# sdp-nv reads the presentation description that DESCRIBE answers (rtspclient).
+sdp-nv = "^0.1.0"
+# crypto-nv gives MD5, SHA-256 and the SHA-512 state that SHA-512/256 starts from
+# (rtspauth).
+crypto-nv = "^0.1.8"

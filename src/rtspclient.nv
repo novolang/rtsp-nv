@@ -1,0 +1,530 @@
+// rtspclient.nv — an RTSP client session as a step a caller drives: describe,
+// set up one or more media, play with a range, pause, tear down, and keep the
+// session alive.
+//
+// The client has no socket and no clock.  The caller gives it the octets that
+// arrive on the connection (`rtsp_receive`) and the time (`rtsp_tick`), and
+// sends the octets of every `EV_SEND` event.  Times are milliseconds on a clock of
+// the caller's, and `rtsp_next_deadline` says when `rtsp_tick` has to be called.
+// Randomness arrives as the `seed` of `rtsp_client`, from which the client-nonce of
+// a digest is made.
+//
+// ONE REQUEST AT A TIME.  A command is refused with `RtspWrongState` while the
+// answer to the last one is awaited; pipelining (RFC 7826 section 12.4,
+// `Pipelined-Requests`) is NOT IMPLEMENTED.  An unanswered request fails after
+// `reply_timeout` milliseconds, 10,000 unless changed.
+//
+// THE STATES.  `STATE_INIT` before a SETUP has succeeded, `STATE_READY` after it,
+// `STATE_PLAYING` after a PLAY, and `STATE_ENDED` after TEARDOWN succeeded.  A
+// command that does not belong to the state is refused: PLAY needs READY or
+// PLAYING, PAUSE needs PLAYING.  `RECORD` and the recording state of RFC 2326 are
+// NOT IMPLEMENTED.
+//
+// THE MEDIA.  DESCRIBE answers a presentation description; the client reads it
+// with sdp-nv and keeps one `RtspMedia` for each `m=` line, with the URL of its
+// `a=control` attribute resolved against the Content-Base of the answer, or its
+// Content-Location, or the URL that was described (RFC 7826 section 18.17,
+// RFC 2326 appendix C.1.1).  A session-level `a=control` that is not `*` is the
+// aggregate URL that PLAY, PAUSE and TEARDOWN go to; otherwise it is the base.
+//
+// KEEPING ALIVE.  The Session header gives the timeout in seconds (60 when it
+// gives none).  At half of it the client sends GET_PARAMETER when the server's
+// Public header lists it and OPTIONS otherwise (RFC 7826 section 18.49), and
+// counts any answer carrying the session as a refresh.
+//
+// AUTHENTICATION.  A 401 or 407 is answered once per request with the credentials
+// the client was made with, as Basic or Digest depending on the challenge, and
+// later requests carry credentials for the same challenge.
+
+use std.bytes
+use std.str
+use rtspauth
+use rtsperr
+use rtspfield
+use rtspframe
+use rtspmsg
+use rtspstr
+use sdpmsg
+use sdpparse
+
+// Before a SETUP has succeeded.
+pub const STATE_INIT = 0
+// After a SETUP, or a PAUSE.
+pub const STATE_READY = 1
+// After a PLAY.
+pub const STATE_PLAYING = 2
+// After a TEARDOWN.
+pub const STATE_ENDED = 3
+
+// Nothing to report.
+pub const EV_NONE = 0
+// Send `data` to the server.
+pub const EV_SEND = 1
+// The presentation was described; `text` is the number of media.
+pub const EV_DESCRIBED = 2
+// A medium was set up; `media` is its index and `text` the transport the server chose.
+pub const EV_SETUP = 3
+// Playing; `text` is the Range of the answer.
+pub const EV_PLAYING = 4
+// Paused.
+pub const EV_PAUSED = 5
+// Torn down.
+pub const EV_TORN_DOWN = 6
+// A request failed with `status`, or 0 for no answer in time; `text` is its method.
+pub const EV_FAILED = 7
+// An interleaved frame arrived: `channel` and `data`.
+pub const EV_FRAME = 8
+// The server sent a request; the client answered it, and `text` is its method.
+pub const EV_SERVER_REQUEST = 9
+// OPTIONS was answered; `text` is the Public header.
+pub const EV_OPTIONS = 10
+// A keep-alive was answered.
+pub const EV_ALIVE = 11
+
+// One medium of the presentation.
+pub struct RtspMedia
+    // `audio`, `video`, ...
+    kind: Str
+    // The URL SETUP goes to.
+    control: Str
+    // The transport the server chose, once the medium is set up.
+    var transport: rtspfield.RtspTransport
+    var is_set_up: Bool
+
+// What the client reports.
+pub struct RtspEvent
+    kind: Int
+    status: Int
+    media: Int
+    channel: Int
+    data: Bytes
+    text: Str
+
+// A client.
+pub struct RtspClient
+    // The URL of the presentation.
+    url: Str
+    // The RTSP version: 1 or 2.
+    major: Int
+    username: Str
+    password: Str
+    seed: Str
+    user_agent: Str
+    var reply_timeout: Int
+    var state: Int
+    var cseq: Int
+    var session: Str
+    var timeout: Int
+    var base: Str
+    var aggregate: Str
+    var media: [RtspMedia]
+    var public: [Str]
+    var rtp_info: [rtspfield.RtspRtpInfo]
+    var framer: rtspframe.RtspFramer
+    // The request awaiting its answer.
+    var pending: Bool
+    var pending_request: RtspMessage
+    var pending_media: Int
+    var pending_sent: Int
+    var auth_tried: Bool
+    var challenge: Str
+    var nc: Int
+    var counter: Int
+    var keepalive_at: Int
+    var keepalive_out: Bool
+
+fn no_transport() -> rtspfield.RtspTransport
+    rtspfield.udp_transport(1, 0, 0)
+
+// A client for the presentation at `url`, speaking RTSP `major`.0.  `username`
+// and `password` may be "" for none.
+//
+// ```novo
+// use rtspclient
+//
+// fn main() [io]
+//     let c = rtspclient.rtsp_client("rtsp://example.com/twister.3gp", 2, "", "", "seed", "PhonyClient/1.2")
+//     println("${c.state} ${c.major} ${c.cseq}")   // 0 2 0
+// ```
+pub fn rtsp_client(url: Str, major: Int, username: Str, password: Str, seed: Str, user_agent: Str) -> RtspClient
+    RtspClient { url: url, major: major, username: username, password: password, seed: seed, user_agent: user_agent,
+                 reply_timeout: 10000, state: STATE_INIT, cseq: 0, session: "", timeout: rtspmsg.RTSP_DEFAULT_TIMEOUT,
+                 base: url, aggregate: url, media: [], public: [], rtp_info: [], framer: rtspframe.framer_new(1048576),
+                 pending: false, pending_request: rtspmsg.request("OPTIONS", "*", major, [], bytes.from_str("")),
+                 pending_media: -1, pending_sent: 0, auth_tried: false, challenge: "", nc: 0, counter: 0,
+                 keepalive_at: -1, keepalive_out: false }
+
+fn event(kind: Int, status: Int, media: Int, text: Str) -> RtspEvent
+    RtspEvent { kind: kind, status: status, media: media, channel: -1, data: bytes.from_str(""), text: text }
+
+// The Authorization header value for a request, from the challenge on record, or "".
+fn authorization(var c: RtspClient, method: Str, uri: Str) -> Str
+    if str.len(c.challenge) == 0 or str.len(c.username) == 0
+        return ""
+    let scheme = rtspauth.scheme_of(c.challenge)
+    if scheme == "basic"
+        return rtspauth.basic_value(c.username, c.password)
+    c.nc = c.nc + 1
+    c.counter = c.counter + 1
+    match rtspauth.parse_challenge(c.challenge, false)
+        Err(_) => ""
+        Ok(ch) =>
+            match rtspauth.answer(ch, c.username, c.password, method, uri, c.seed + str.from_int(c.counter), c.nc)
+                Err(_) => ""
+                Ok(cr) => rtspauth.credentials_value(cr)
+
+// Build a request, send it, and note it as the one awaiting an answer.
+fn send(var c: RtspClient, method: Str, uri: Str, extra: [rtspmsg.RtspHeader], media: Int, now: Int) -> [RtspEvent]
+    c.cseq = c.cseq + 1
+    var hs: [rtspmsg.RtspHeader] = [rtspmsg.header_of("CSeq", str.from_int(c.cseq))]
+    if str.len(c.user_agent) > 0
+        list.push(hs, rtspmsg.header_of("User-Agent", c.user_agent))
+    for h in extra
+        list.push(hs, h)
+    if str.len(c.session) > 0 and method != "DESCRIBE"
+        list.push(hs, rtspmsg.header_of("Session", c.session))
+    let auth = authorization(var c, method, uri)
+    if str.len(auth) > 0
+        list.push(hs, rtspmsg.header_of("Authorization", auth))
+    let req = rtspmsg.request(method, uri, c.major, hs, bytes.from_str(""))
+    c.pending = true
+    c.pending_request = req
+    c.pending_media = media
+    c.pending_sent = now
+    [RtspEvent { kind: EV_SEND, status: 0, media: media, channel: -1, data: rtspmsg.write(req), text: method }]
+
+fn busy(c: RtspClient, what: Str) -> Result<Int, RtspError>
+    if c.pending
+        return Err(RtspWrongState(what + " cannot be sent while " + c.pending_request.method + " is unanswered"))
+    Ok(0)
+
+// Send OPTIONS for the presentation.  The answer's Public header is kept.
+//
+// ```novo
+// use rtspclient
+//
+// fn main() [io]
+//     var c = rtspclient.rtsp_client("rtsp://e.com/t", 2, "", "", "s", "")
+//     println("${rtspclient.rtsp_options(var c, 0)![0].kind}")   // 1
+// ```
+pub fn rtsp_options(var c: RtspClient, now: Int) -> Result<[RtspEvent], RtspError>
+    let _ = busy(c, "OPTIONS")!
+    Ok(send(var c, "OPTIONS", c.url, [], -1, now))
+
+// Send DESCRIBE for the presentation.
+//
+// ```novo
+// use rtspclient
+//
+// fn main() [io]
+//     var c = rtspclient.rtsp_client("rtsp://e.com/t", 2, "", "", "s", "")
+//     let evs = rtspclient.rtsp_describe(var c, 0)!
+//     println("${evs[0].kind} ${evs[0].text}")   // 1 DESCRIBE
+// ```
+pub fn rtsp_describe(var c: RtspClient, now: Int) -> Result<[RtspEvent], RtspError>
+    let _ = busy(c, "DESCRIBE")!
+    Ok(send(var c, "DESCRIBE", c.url, [rtspmsg.header_of("Accept", "application/sdp")], -1, now))
+
+// Send SETUP for medium `index` of the presentation with `transport`.  The
+// medium must have been described.
+//
+// ```novo
+// use rtspclient
+//
+// fn main() [io]
+//     var c = rtspclient.rtsp_client("rtsp://e.com/t", 2, "", "", "s", "")
+//     match rtspclient.rtsp_setup(var c, 0, rtspfield.udp_transport(2, 8000, 8001), 0)
+//         Ok(_)  => println("sent")
+//         Err(e) => println(e.message())   // medium 0 is not in the presentation: DESCRIBE first
+// ```
+pub fn rtsp_setup(var c: RtspClient, index: Int, transport: rtspfield.RtspTransport, now: Int) -> Result<[RtspEvent], RtspError>
+    let _ = busy(c, "SETUP")!
+    if index < 0 or index >= list.len(c.media)
+        return Err(RtspWrongState("medium " + str.from_int(index) + " is not in the presentation: DESCRIBE first"))
+    if c.state == STATE_PLAYING
+        return Err(RtspWrongState("SETUP is not sent while playing"))
+    var hs: [rtspmsg.RtspHeader] = []
+    if c.major >= 2
+        list.push(hs, rtspmsg.header_of("Require", "play.basic"))
+    list.push(hs, rtspmsg.header_of("Transport", rtspfield.write_transport(transport)))
+    if c.major >= 2
+        list.push(hs, rtspmsg.header_of("Accept-Ranges", "npt, smpte, clock"))
+    Ok(send(var c, "SETUP", c.media[index].control, hs, index, now))
+
+// Send PLAY for the presentation, with `range` (such as `npt=30-`, or "" for none).
+//
+// ```novo
+// use rtspclient
+//
+// fn main() [io]
+//     var c = rtspclient.rtsp_client("rtsp://e.com/t", 2, "", "", "s", "")
+//     match rtspclient.rtsp_play(var c, "npt=30-", 0)
+//         Ok(_)  => println("sent")
+//         Err(e) => println(e.message())   // PLAY needs a medium set up
+// ```
+pub fn rtsp_play(var c: RtspClient, range: Str, now: Int) -> Result<[RtspEvent], RtspError>
+    let _ = busy(c, "PLAY")!
+    if c.state != STATE_READY and c.state != STATE_PLAYING
+        return Err(RtspWrongState("PLAY needs a medium set up"))
+    var hs: [rtspmsg.RtspHeader] = []
+    if str.len(range) > 0
+        list.push(hs, rtspmsg.header_of("Range", range))
+    Ok(send(var c, "PLAY", c.aggregate, hs, -1, now))
+
+// Send PAUSE for the presentation.
+//
+// ```novo
+// use rtspclient
+//
+// fn main() [io]
+//     var c = rtspclient.rtsp_client("rtsp://e.com/t", 2, "", "", "s", "")
+//     match rtspclient.rtsp_pause(var c, 0)
+//         Ok(_)  => println("sent")
+//         Err(e) => println(e.message())   // PAUSE needs a playing session
+// ```
+pub fn rtsp_pause(var c: RtspClient, now: Int) -> Result<[RtspEvent], RtspError>
+    let _ = busy(c, "PAUSE")!
+    if c.state != STATE_PLAYING
+        return Err(RtspWrongState("PAUSE needs a playing session"))
+    Ok(send(var c, "PAUSE", c.aggregate, [], -1, now))
+
+// Send TEARDOWN for the presentation.
+//
+// ```novo
+// use rtspclient
+//
+// fn main() [io]
+//     var c = rtspclient.rtsp_client("rtsp://e.com/t", 2, "", "", "s", "")
+//     match rtspclient.rtsp_teardown(var c, 0)
+//         Ok(_)  => println("sent")
+//         Err(e) => println(e.message())   // TEARDOWN needs a session
+// ```
+pub fn rtsp_teardown(var c: RtspClient, now: Int) -> Result<[RtspEvent], RtspError>
+    let _ = busy(c, "TEARDOWN")!
+    if str.len(c.session) == 0
+        return Err(RtspWrongState("TEARDOWN needs a session"))
+    Ok(send(var c, "TEARDOWN", c.aggregate, [], -1, now))
+
+// Send a keep-alive for the session: GET_PARAMETER when the server listed it in
+// Public, OPTIONS otherwise.
+//
+// ```novo
+// use rtspclient
+//
+// fn main() [io]
+//     var c = rtspclient.rtsp_client("rtsp://e.com/t", 2, "", "", "s", "")
+//     match rtspclient.rtsp_keepalive(var c, 0)
+//         Ok(_)  => println("sent")
+//         Err(e) => println(e.message())   // a keep-alive needs a session
+// ```
+pub fn rtsp_keepalive(var c: RtspClient, now: Int) -> Result<[RtspEvent], RtspError>
+    let _ = busy(c, "a keep-alive")!
+    if str.len(c.session) == 0
+        return Err(RtspWrongState("a keep-alive needs a session"))
+    var method = "OPTIONS"
+    for p in c.public
+        if p == "GET_PARAMETER"
+            method = "GET_PARAMETER"
+    c.keepalive_out = true
+    Ok(send(var c, method, c.aggregate, [], -1, now))
+
+// The URL a control attribute stands for, against the base of the presentation.
+fn resolve(base: Str, control: Str) -> Str
+    let t = str.trim(control)
+    if str.len(t) == 0 or t == "*"
+        return base
+    if str.starts_with(str.lower(t), "rtsp://") or str.starts_with(str.lower(t), "rtsps://")
+        return t
+    if str.ends_with(base, "/")
+        return base + t
+    base + "/" + t
+
+// The answer to DESCRIBE: read the description and keep its media.
+fn described(var c: RtspClient, resp: RtspMessage) -> RtspEvent
+    var base = c.url
+    let cb = rtspmsg.header_value(resp, "Content-Base") ?? (rtspmsg.header_value(resp, "Content-Location") ?? "")
+    if str.len(cb) > 0
+        base = cb
+    match sdpparse.parse(rtspmsg.body_text(resp))
+        Err(e) => return event(EV_FAILED, resp.status, -1, "DESCRIBE")
+        Ok(s)  =>
+            var ms: [RtspMedia] = []
+            for m in s.media
+                list.push(ms, RtspMedia { kind: m.media, control: resolve(base, str.trim(sdpmsg.attr_text(m.attrs, "control"))),
+                                          transport: no_transport(), is_set_up: false })
+            c.media = ms
+            c.base = base
+            c.aggregate = resolve(base, str.trim(sdpmsg.attr_text(s.attrs, "control")))
+            event(EV_DESCRIBED, resp.status, -1, str.from_int(list.len(ms)))
+
+// An answer arrived for the pending request.
+fn answered(var c: RtspClient, resp: RtspMessage, now: Int) -> [RtspEvent]
+    let req = c.pending_request
+    let media = c.pending_media
+    var evs: [RtspEvent] = []
+    if (resp.status == 401 or resp.status == 407) and not c.auth_tried and str.len(c.username) > 0
+        var header = "WWW-Authenticate"
+        if resp.status == 407
+            header = "Proxy-Authenticate"
+        let ch = rtspmsg.header_value(resp, header)
+        match ch
+            None    => 0
+            Some(v) =>
+                let scheme = rtspauth.scheme_of(v)
+                if scheme == "basic" or scheme == "digest"
+                    c.challenge = v
+                    c.auth_tried = true
+                    c.pending = false
+                    var extra: [rtspmsg.RtspHeader] = []
+                    for h in req.headers
+                        if h.name != "CSeq" and h.name != "User-Agent" and h.name != "Authorization" and h.name != "Session"
+                            list.push(extra, h)
+                    return send(var c, req.method, req.uri, extra, media, now)
+    c.pending = false
+    c.auth_tried = false
+    match rtspmsg.session(resp)
+        None    => 0
+        Some(s) =>
+            c.session = s.id
+            c.timeout = s.timeout
+    if resp.status >= 300
+        if resp.status == 454
+            c.session = ""
+            c.state = STATE_INIT
+        list.push(evs, event(EV_FAILED, resp.status, media, req.method))
+        c.keepalive_out = false
+        return evs
+    if req.method == "DESCRIBE"
+        list.push(evs, described(var c, resp))
+    elif req.method == "SETUP"
+        var text = ""
+        match rtspmsg.header_value(resp, "Transport")
+            None    => text = ""
+            Some(v) =>
+                text = v
+                match rtspfield.parse_transport(rtspstr.split_top(v, 44)[0])
+                    Err(_) => 0
+                    Ok(t)  =>
+                        if media >= 0 and media < list.len(c.media)
+                            var m = c.media[media]
+                            m.transport = t
+                            m.is_set_up = true
+        if c.state == STATE_INIT
+            c.state = STATE_READY
+        list.push(evs, event(EV_SETUP, resp.status, media, text))
+    elif req.method == "PLAY"
+        c.state = STATE_PLAYING
+        match rtspfield.parse_rtp_info(rtspmsg.header_list(resp, "RTP-Info"))
+            Err(_) => c.rtp_info = []
+            Ok(xs) => c.rtp_info = xs[:]
+        list.push(evs, event(EV_PLAYING, resp.status, -1, rtspmsg.header_value(resp, "Range") ?? ""))
+    elif req.method == "PAUSE"
+        c.state = STATE_READY
+        list.push(evs, event(EV_PAUSED, resp.status, -1, ""))
+    elif req.method == "TEARDOWN"
+        c.state = STATE_ENDED
+        c.session = ""
+        c.keepalive_at = -1
+        list.push(evs, event(EV_TORN_DOWN, resp.status, -1, ""))
+    elif req.method == "OPTIONS" and not c.keepalive_out
+        c.public = rtspmsg.header_list(resp, "Public")
+        list.push(evs, event(EV_OPTIONS, resp.status, -1, str.join(c.public, ", ")))
+    else
+        if req.method == "OPTIONS"
+            c.public = rtspmsg.header_list(resp, "Public")
+        list.push(evs, event(EV_ALIVE, resp.status, -1, ""))
+    c.keepalive_out = false
+    if str.len(c.session) > 0 and c.state != STATE_ENDED
+        c.keepalive_at = now + c.timeout * 500
+    evs
+
+// The client's answer to a request the server sent: 200 to the methods RTSP 2.0
+// gives a server (PLAY_NOTIFY, REDIRECT) and to ANNOUNCE, GET_PARAMETER,
+// SET_PARAMETER and OPTIONS; 501 to another.
+fn serve(var c: RtspClient, req: RtspMessage) -> [RtspEvent]
+    var status = 501
+    if rtspmsg.method_known(c.major, req.method) or req.method == "ANNOUNCE"
+        status = 200
+    var hs: [rtspmsg.RtspHeader] = [rtspmsg.header_of("CSeq", rtspmsg.header_value(req, "CSeq") ?? "0")]
+    if str.len(c.session) > 0
+        list.push(hs, rtspmsg.header_of("Session", c.session))
+    let resp = rtspmsg.response(status, c.major, hs, bytes.from_str(""))
+    [RtspEvent { kind: EV_SEND, status: status, media: -1, channel: -1, data: rtspmsg.write(resp), text: req.method },
+     event(EV_SERVER_REQUEST, status, -1, req.method)]
+
+// The CSeq of a message, or -1.
+fn cseq_of(m: RtspMessage) -> Int
+    match rtspmsg.cseq(m)
+        Err(_) => -1
+        Ok(n)  => n
+
+// Give the client the octets that arrived on the connection, at the time `now`.
+// Answers the events they cause.  A message that is not an answer to the request
+// awaited, and is not a request, is dropped.  Answers the fault of the reader
+// when the stream is no longer RTSP; the connection should then be closed.
+//
+// ```novo
+// use std.bytes
+// use rtspclient
+//
+// fn main() [io]
+//     var c = rtspclient.rtsp_client("rtsp://e.com/t", 2, "", "", "s", "")
+//     println("${list.len(rtspclient.rtsp_receive(var c, bytes.from_str(""), 0)!)}")   // 0
+// ```
+pub fn rtsp_receive(var c: RtspClient, data: Bytes, now: Int) -> Result<[RtspEvent], RtspError>
+    var evs: [RtspEvent] = []
+    for item in rtspframe.framer_feed(var c.framer, data)!
+        if item.kind == rtspframe.ITEM_FRAME
+            list.push(evs, RtspEvent { kind: EV_FRAME, status: 0, media: -1, channel: item.channel, data: item.data, text: "" })
+        else
+            match rtspmsg.parse(item.message)
+                Err(_) => 0
+                Ok(m)  =>
+                    if m.is_request
+                        for e in serve(var c, m)
+                            list.push(evs, e)
+                    elif c.pending and cseq_of(m) == cseq_of(c.pending_request)
+                        for e in answered(var c, m, now)
+                            list.push(evs, e)
+    Ok(evs)
+
+// The time `now` has come: fail a request that has gone unanswered for
+// `reply_timeout`, and send a keep-alive when half the session timeout has gone.
+//
+// ```novo
+// use rtspclient
+//
+// fn main() [io]
+//     var c = rtspclient.rtsp_client("rtsp://e.com/t", 2, "", "", "s", "")
+//     println("${list.len(rtspclient.rtsp_tick(var c, 100))}")   // 0
+// ```
+pub fn rtsp_tick(var c: RtspClient, now: Int) -> [RtspEvent]
+    var evs: [RtspEvent] = []
+    if c.pending
+        if now - c.pending_sent >= c.reply_timeout
+            c.pending = false
+            c.keepalive_out = false
+            list.push(evs, event(EV_FAILED, 0, c.pending_media, c.pending_request.method))
+        return evs
+    if c.keepalive_at >= 0 and now >= c.keepalive_at and str.len(c.session) > 0
+        c.keepalive_at = now + c.timeout * 500
+        match rtsp_keepalive(var c, now)
+            Err(_) => 0
+            Ok(sent) =>
+                for e in sent
+                    list.push(evs, e)
+    evs
+
+// The earliest time at which `rtsp_tick` has something to do, or -1.
+//
+// ```novo
+// use rtspclient
+//
+// fn main() [io]
+//     let c = rtspclient.rtsp_client("rtsp://e.com/t", 2, "", "", "s", "")
+//     println("${rtspclient.rtsp_next_deadline(c)}")   // -1
+// ```
+pub fn rtsp_next_deadline(c: RtspClient) -> Int
+    if c.pending
+        return c.pending_sent + c.reply_timeout
+    c.keepalive_at

@@ -1,0 +1,479 @@
+// rtspfield.nv — the headers of RTSP that carry structure: Transport, Range and
+// RTP-Info.
+//
+// TRANSPORT (RFC 7826 section 18.54, RFC 2326 section 12.39) names how the media
+// of one stream travels.  A value is a transport specification, a profile such as
+// `RTP/AVP` or `RTP/AVP/TCP` followed by `;`-separated parameters, and the header
+// may offer several separated by commas, most wanted first.  The two versions
+// write the addresses and ports differently:
+//
+//   1.0   RTP/AVP;unicast;client_port=4588-4589;server_port=6256-6257
+//   2.0   RTP/AVP;unicast;dest_addr=":4588"/":4589";src_addr="192.0.2.5:6256"/"192.0.2.5:6257"
+//
+// and both write the interleaved channels of a stream carried on the RTSP
+// connection as `RTP/AVP/TCP;unicast;interleaved=0-1`.  This module reads both and
+// writes the form of the version it is asked for.
+//
+// RANGE (section 18.40) is a time span in Normal Play Time, SMPTE timecode or
+// absolute clock time: `npt=30-634.1`, `npt=now-`, `clock=19961108T143720.25Z-`.
+// RTP-INFO (section 18.45) tells where the RTP stream of each URL begins:
+// 2.0 writes `url="rtsp://h/t" ssrc=0D12F123:seq=12345;rtptime=3450012` and 1.0
+// `url=rtsp://h/t;seq=12345;rtptime=3450012`.
+
+use std.str
+use rtsperr
+use rtspstr
+
+// One parameter of a Transport: `name`, or `name=value`.
+pub struct RtspParam
+    name: Str
+    value: Str
+    has_value: Bool
+
+// One transport specification.
+pub struct RtspTransport
+    // The profile as written: `RTP/AVP`, `RTP/AVP/UDP`, `RTP/AVP/TCP`, `RTP/SAVP`.
+    profile: Str
+    // Whether `unicast` or `multicast` was named; both false when neither was.
+    unicast: Bool
+    multicast: Bool
+    // The 2.0 address lists, each element without its quotes, such as `192.0.2.53:8000`.
+    dest_addr: [Str]
+    src_addr: [Str]
+    // The 1.0 `destination` and `source` addresses.
+    destination: Str
+    source: Str
+    // The RTP and RTCP ports a client listens on, or -1.
+    client_lo: Int
+    client_hi: Int
+    // The ports the server sends from, or -1.
+    server_lo: Int
+    server_hi: Int
+    // The channels of an interleaved transport, or -1.
+    interleaved_lo: Int
+    interleaved_hi: Int
+    // The synchronisation source as written, "" for none.
+    ssrc: Str
+    // The mode as written without quotes, "" for none.
+    mode: Str
+    // The multicast time to live, or -1.
+    ttl: Int
+    // Every parameter in order, for those this module does not name.
+    params: [RtspParam]
+
+// A time span.
+pub struct RtspRange
+    // `npt`, `clock` or `smpte`.
+    unit: Str
+    // The start and end as written; the end is "" when open.
+    start: Str
+    end: Str
+    // Whether the end is given.
+    has_end: Bool
+
+// One element of RTP-Info.
+pub struct RtspRtpInfo
+    url: Str
+    ssrc: Str
+    // The first sequence number, or -1.
+    seq: Int
+    // The RTP timestamp of the first packet, or -1.
+    rtptime: Int
+
+// The first and second numbers of `lo-hi` or `lo`, through `lo` and `hi`; -1 when
+// it is not that.  Answers (lo, hi) packed as lo * 65536 + hi, or -1.
+fn pair_of(text: Str) -> Int
+    let t = str.trim(text)
+    match str.index(t, "-")
+        None     =>
+            let n = rtspstr.number(t)
+            if n < 0 or n > 65535
+                return -1
+            n * 65536 + n
+        Some(dash) =>
+            let a = rtspstr.number(str.slice(t, 0, dash))
+            let b = rtspstr.number(str.slice(t, dash + 1, str.len(t)))
+            if a < 0 or b < 0 or a > 65535 or b > 65535 or b < a
+                return -1
+            a * 65536 + b
+
+// The elements of an address list `":8000"/":8001"` or `"a"/"b"`, unquoted.
+fn address_list(text: Str) -> [Str]
+    var out: [Str] = []
+    for piece in rtspstr.split_top(text, 47)
+        list.push(out, rtspstr.unquote(piece))
+    out
+
+// Read one transport specification.  Answers `RtspBadTransport` for a profile
+// without a slash, for a port or channel pair that is not numbers up to 65535, or
+// for an empty value.
+//
+// ```novo
+// use rtspfield
+//
+// fn main() [io]
+//     let t = rtspfield.parse_transport("RTP/AVP;unicast;client_port=4588-4589;server_port=6256-6257;ssrc=93CB001E")!
+//     println("${t.client_lo} ${t.client_hi} ${t.server_lo} ${t.unicast} ${t.ssrc}")   // 4588 4589 6256 true 93CB001E
+// ```
+pub fn parse_transport(text: Str) -> Result<RtspTransport, RtspError>
+    let pieces = rtspstr.split_top(text, 59)
+    let profile = pieces[0]
+    if not str.contains(profile, "/") or str.contains(profile, " ")
+        return Err(RtspBadTransport(text))
+    var t = RtspTransport { profile: profile, unicast: false, multicast: false, dest_addr: [], src_addr: [],
+                            destination: "", source: "", client_lo: -1, client_hi: -1, server_lo: -1, server_hi: -1,
+                            interleaved_lo: -1, interleaved_hi: -1, ssrc: "", mode: "", ttl: -1, params: [] }
+    var unicast = false
+    var multicast = false
+    var dest: [Str] = []
+    var src: [Str] = []
+    var destination = ""
+    var source = ""
+    var c = -1
+    var s = -1
+    var il = -1
+    var ssrc = ""
+    var mode = ""
+    var ttl = -1
+    var params: [RtspParam] = []
+    for i in 1..list.len(pieces)
+        let p = pieces[i]
+        if str.len(p) == 0
+            continue
+        let eq = str.index(p, "=") ?? -1
+        var name = p
+        var value = ""
+        if eq >= 0
+            name = str.trim(str.slice(p, 0, eq))
+            value = str.trim(str.slice(p, eq + 1, str.len(p)))
+        list.push(params, RtspParam { name: name, value: value, has_value: eq >= 0 })
+        let lname = str.lower(name)
+        if lname == "unicast"
+            unicast = true
+        elif lname == "multicast"
+            multicast = true
+        elif lname == "dest_addr"
+            dest = address_list(value)
+        elif lname == "src_addr"
+            src = address_list(value)
+        elif lname == "destination"
+            destination = value
+        elif lname == "source"
+            source = value
+        elif lname == "ssrc"
+            ssrc = value
+        elif lname == "mode"
+            mode = rtspstr.unquote(value)
+        elif lname == "ttl"
+            ttl = rtspstr.number(value)
+        elif lname == "client_port" or lname == "server_port" or lname == "interleaved" or lname == "port"
+            let pr = pair_of(value)
+            if pr < 0
+                return Err(RtspBadTransport(text))
+            if lname == "client_port"
+                c = pr
+            elif lname == "server_port"
+                s = pr
+            elif lname == "interleaved"
+                il = pr
+    var cl = -1
+    var ch = -1
+    if c >= 0
+        cl = c / 65536
+        ch = c % 65536
+    var sl = -1
+    var sh = -1
+    if s >= 0
+        sl = s / 65536
+        sh = s % 65536
+    var ill = -1
+    var ilh = -1
+    if il >= 0
+        ill = il / 65536
+        ilh = il % 65536
+    t = RtspTransport { profile: profile, unicast: unicast, multicast: multicast, dest_addr: dest, src_addr: src,
+                        destination: destination, source: source, client_lo: cl, client_hi: ch, server_lo: sl,
+                        server_hi: sh, interleaved_lo: ill, interleaved_hi: ilh, ssrc: ssrc, mode: mode, ttl: ttl,
+                        params: params }
+    Ok(t)
+
+// Read every specification in the Transport header values of a message, most
+// wanted first.  Answers the first fault.
+//
+// ```novo
+// use rtspfield
+//
+// fn main() [io]
+//     let ts = rtspfield.parse_transports(["RTP/AVP;unicast;client_port=3056-3057, RTP/AVP/TCP;unicast;interleaved=0-1"])!
+//     println("${list.len(ts)} ${ts[1].interleaved_hi}")   // 2 1
+// ```
+pub fn parse_transports(values: [Str]) -> Result<[RtspTransport], RtspError>
+    var out: [RtspTransport] = []
+    for v in values
+        for piece in rtspstr.split_top(v, 44)
+            if str.len(piece) > 0
+                list.push(out, parse_transport(piece)!)
+    Ok(out)
+
+// A transport specification for a request over UDP, for the version `major`: the
+// client listens on `lo` and `hi`.
+//
+// ```novo
+// use rtspfield
+//
+// fn main() [io]
+//     println(rtspfield.write_transport(rtspfield.udp_transport(1, 8000, 8001)))   // RTP/AVP;unicast;client_port=8000-8001
+//     println(rtspfield.write_transport(rtspfield.udp_transport(2, 8000, 8001)))   // RTP/AVP;unicast;dest_addr=":8000"/":8001"
+// ```
+pub fn udp_transport(major: Int, lo: Int, hi: Int) -> RtspTransport
+    var dest: [Str] = []
+    var cl = lo
+    var ch = hi
+    if major >= 2
+        dest = [":" + str.from_int(lo), ":" + str.from_int(hi)]
+        cl = -1
+        ch = -1
+    RtspTransport { profile: "RTP/AVP", unicast: true, multicast: false, dest_addr: dest, src_addr: [], destination: "",
+                    source: "", client_lo: cl, client_hi: ch, server_lo: -1, server_hi: -1, interleaved_lo: -1,
+                    interleaved_hi: -1, ssrc: "", mode: "", ttl: -1, params: [] }
+
+// A transport specification for the media carried on the RTSP connection, in the
+// channels `lo` to `hi`.
+//
+// ```novo
+// use rtspfield
+//
+// fn main() [io]
+//     println(rtspfield.write_transport(rtspfield.tcp_transport(0, 1)))   // RTP/AVP/TCP;unicast;interleaved=0-1
+// ```
+pub fn tcp_transport(lo: Int, hi: Int) -> RtspTransport
+    RtspTransport { profile: "RTP/AVP/TCP", unicast: true, multicast: false, dest_addr: [], src_addr: [], destination: "",
+                    source: "", client_lo: -1, client_hi: -1, server_lo: -1, server_hi: -1, interleaved_lo: lo,
+                    interleaved_hi: hi, ssrc: "", mode: "", ttl: -1, params: [] }
+
+fn quoted_list(xs: [Str]) -> Str
+    var parts: [Str] = []
+    for x in xs
+        list.push(parts, rtspstr.quote(x))
+    str.join(parts, "/")
+
+// Write a transport specification with the parameters this module names.
+//
+// ```novo
+// use rtspfield
+//
+// fn main() [io]
+//     let t = rtspfield.parse_transport("RTP/AVP;unicast;ssrc=A813FC13;dest_addr=\"192.0.2.53:8002\"/\"192.0.2.53:8003\"")!
+//     println(rtspfield.write_transport(t))   // RTP/AVP;unicast;dest_addr="192.0.2.53:8002"/"192.0.2.53:8003";ssrc=A813FC13
+// ```
+pub fn write_transport(t: RtspTransport) -> Str
+    var out = t.profile
+    if t.unicast
+        out = out + ";unicast"
+    if t.multicast
+        out = out + ";multicast"
+    if str.len(t.destination) > 0
+        out = out + ";destination=" + t.destination
+    if str.len(t.source) > 0
+        out = out + ";source=" + t.source
+    if list.len(t.dest_addr) > 0
+        out = out + ";dest_addr=" + quoted_list(t.dest_addr)
+    if list.len(t.src_addr) > 0
+        out = out + ";src_addr=" + quoted_list(t.src_addr)
+    if t.client_lo >= 0
+        out = out + ";client_port=" + str.from_int(t.client_lo) + "-" + str.from_int(t.client_hi)
+    if t.server_lo >= 0
+        out = out + ";server_port=" + str.from_int(t.server_lo) + "-" + str.from_int(t.server_hi)
+    if t.interleaved_lo >= 0
+        out = out + ";interleaved=" + str.from_int(t.interleaved_lo) + "-" + str.from_int(t.interleaved_hi)
+    if str.len(t.ssrc) > 0
+        out = out + ";ssrc=" + t.ssrc
+    if str.len(t.mode) > 0
+        out = out + ";mode=" + rtspstr.quote(t.mode)
+    if t.ttl >= 0
+        out = out + ";ttl=" + str.from_int(t.ttl)
+    out
+
+// Whether the media of the transport travels on the RTSP connection.
+//
+// ```novo
+// use rtspfield
+//
+// fn main() [io]
+//     println("${rtspfield.is_interleaved(rtspfield.tcp_transport(0, 1))} ${rtspfield.is_interleaved(rtspfield.udp_transport(1, 1, 2))}")   // true false
+// ```
+pub fn is_interleaved(t: RtspTransport) -> Bool
+    t.interleaved_lo >= 0
+
+// ── Range ─────────────────────────────────────────────────────────────────
+
+// Read a Range value: `npt=`, `clock=` or `smpte=` and `start-end`, either side
+// possibly empty or `now`.  Answers `RtspBadRange` for another unit, for no dash,
+// or for both sides empty.  Time parameters after a `;` (such as `time=`) are
+// dropped.
+//
+// ```novo
+// use rtspfield
+//
+// fn main() [io]
+//     let r = rtspfield.parse_range("npt=30-634.10")!
+//     println("${r.unit} ${r.start} ${r.end} ${r.has_end}")   // npt 30 634.10 true
+// ```
+pub fn parse_range(text: Str) -> Result<RtspRange, RtspError>
+    let main = rtspstr.split_top(text, 59)[0]
+    match str.index(main, "=")
+        None     => Err(RtspBadRange(text))
+        Some(eq) =>
+            let unit = str.lower(str.trim(str.slice(main, 0, eq)))
+            let spec = str.trim(str.slice(main, eq + 1, str.len(main)))
+            if unit != "npt" and unit != "clock" and unit != "smpte"
+                return Err(RtspBadRange(text))
+            match str.index(spec, "-")
+                None       => Err(RtspBadRange(text))
+                Some(dash) =>
+                    let a = str.slice(spec, 0, dash)
+                    let b = str.slice(spec, dash + 1, str.len(spec))
+                    if str.len(a) == 0 and str.len(b) == 0
+                        return Err(RtspBadRange(text))
+                    Ok(RtspRange { unit: unit, start: a, end: b, has_end: str.len(b) > 0 })
+
+// Write a Range value.
+//
+// ```novo
+// use rtspfield
+//
+// fn main() [io]
+//     println(rtspfield.write_range(rtspfield.parse_range("npt=30-")!))   // npt=30-
+// ```
+pub fn write_range(r: RtspRange) -> Str
+    r.unit + "=" + r.start + "-" + r.end
+
+// An open NPT range that begins `ms` milliseconds in, or `npt=now-` for a
+// negative `ms`, and ends at `end_ms` milliseconds unless that is negative.
+//
+// ```novo
+// use rtspfield
+//
+// fn main() [io]
+//     println("${rtspfield.npt_range(30500, -1)} ${rtspfield.npt_range(-1, -1)} ${rtspfield.npt_range(0, 634100)}")   // npt=30.5- npt=now- npt=0-634.1
+// ```
+pub fn npt_range(start_ms: Int, end_ms: Int) -> Str
+    var a = "now"
+    if start_ms >= 0
+        a = seconds_text(start_ms)
+    var b = ""
+    if end_ms >= 0
+        b = seconds_text(end_ms)
+    "npt=" + a + "-" + b
+
+// Milliseconds as seconds with the fraction that is needed: 30500 is `30.5`.
+fn seconds_text(ms: Int) -> Str
+    let whole = ms / 1000
+    let frac = ms % 1000
+    if frac == 0
+        return str.from_int(whole)
+    var digits = str.pad_left(str.from_int(frac), 3, "0")
+    for _i in 0..3
+        if str.ends_with(digits, "0")
+            digits = str.slice(digits, 0, str.len(digits) - 1)
+    str.from_int(whole) + "." + digits
+
+// The milliseconds an NPT time stands for: seconds with a fraction (`30.87`), or
+// `hh:mm:ss` with a fraction.  -2 for `now`, -1 for text that is not an NPT time.
+//
+// ```novo
+// use rtspfield
+//
+// fn main() [io]
+//     println("${rtspfield.npt_ms("30.87")} ${rtspfield.npt_ms("0:10:34.1")} ${rtspfield.npt_ms("now")} ${rtspfield.npt_ms("x")}")   // 30870 634100 -2 -1
+// ```
+pub fn npt_ms(text: Str) -> Int
+    let t = str.trim(text)
+    if t == "now"
+        return -2
+    if str.len(t) == 0
+        return -1
+    var whole = t
+    var frac = ""
+    match str.index(t, ".")
+        None      => whole = t
+        Some(dot) =>
+            whole = str.slice(t, 0, dot)
+            frac = str.slice(t, dot + 1, str.len(t))
+    var seconds = 0
+    let parts = str.split(whole, ":")
+    if list.len(parts) > 3
+        return -1
+    for p in parts
+        let n = rtspstr.number(p)
+        if n < 0
+            return -1
+        seconds = seconds * 60 + n
+    var ms = 0
+    if str.len(frac) > 0
+        let padded = str.slice(frac + "000", 0, 3)
+        let f = rtspstr.number(padded)
+        if f < 0 or rtspstr.number(frac) < 0
+            return -1
+        ms = f
+    seconds * 1000 + ms
+
+// ── RTP-Info ──────────────────────────────────────────────────────────────
+
+// The text from `at` to the first `;`, space or the end of `s`.
+fn token_end(s: Str, at: Int) -> Int
+    for i in at..str.len(s)
+        let b = str.byte_at_or(s, i, 0)
+        if b == 59 or b == 32
+            return i
+    str.len(s)
+
+// Read the elements of the RTP-Info header values of a message, in order.  Each
+// element is `url=...` followed by `seq=`, `rtptime=` and, in 2.0, `ssrc=`, which
+// are separated by `;`, `:` or spaces.  Answers `RtspBadField` for an element
+// that does not begin with `url=`.
+//
+// ```novo
+// use rtspfield
+//
+// fn main() [io]
+//     let infos = rtspfield.parse_rtp_info(["url=\"rtsp://e.com/t/trackID=4\" ssrc=0D12F123:seq=12345;rtptime=3450012, url=\"rtsp://e.com/t/trackID=1\" ssrc=4F312DD8:seq=54321;rtptime=2876889"])!
+//     println("${list.len(infos)} ${infos[0].url} ${infos[0].seq} ${infos[1].rtptime} ${infos[1].ssrc}")   // 2 rtsp://e.com/t/trackID=4 12345 2876889 4F312DD8
+// ```
+pub fn parse_rtp_info(values: [Str]) -> Result<[RtspRtpInfo], RtspError>
+    var out: [RtspRtpInfo] = []
+    for v in values
+        for piece in rtspstr.split_top(v, 44)
+            if str.len(piece) == 0
+                continue
+            if not str.starts_with(str.lower(piece), "url=")
+                return Err(RtspBadField(piece))
+            var target = ""
+            var rest = ""
+            let after = str.slice(piece, 4, str.len(piece))
+            if str.starts_with(after, "\"")
+                match str.index_from(after, "\"", 1)
+                    None     => return Err(RtspBadField(piece))
+                    Some(q)  =>
+                        target = str.slice(after, 1, q)
+                        rest = str.slice(after, q + 1, str.len(after))
+            else
+                let e = token_end(after, 0)
+                target = str.slice(after, 0, e)
+                rest = str.slice(after, e, str.len(after))
+            var ssrc = ""
+            var seq = -1
+            var rtptime = -1
+            for tok in str.split(str.replace_all(str.replace_all(rest, ";", " "), ":", " "), " ")
+                let eq = str.index(tok, "=") ?? -1
+                if eq > 0
+                    let name = str.lower(str.slice(tok, 0, eq))
+                    let value = str.slice(tok, eq + 1, str.len(tok))
+                    if name == "ssrc"
+                        ssrc = value
+                    elif name == "seq"
+                        seq = rtspstr.number(value)
+                    elif name == "rtptime"
+                        rtptime = rtspstr.number(value)
+            list.push(out, RtspRtpInfo { url: target, ssrc: ssrc, seq: seq, rtptime: rtptime })
+    Ok(out)

@@ -1,0 +1,139 @@
+// rtspframe.nv — the RTSP connection as a stream of messages and interleaved
+// binary frames.
+//
+// When the media of a stream travels on the RTSP connection (the transport
+// `RTP/AVP/TCP;interleaved=0-1`) the server mixes binary frames among its text
+// messages (RFC 7826 section 14, RFC 2326 section 10.12): a frame is the octet `$`
+// (36), a channel number of one octet, a length of two octets in network order, and
+// that many octets of RTP or RTCP.  A text message begins with a letter.  The two
+// are told apart by the first octet alone, and neither has an end mark, so a reader
+// of the stream has to know the length of each before it cuts the next.
+//
+// `RtspFramer` takes the octets as they arrive, in any pieces, and gives back the
+// whole messages and frames they complete, in order.  A message is cut by its
+// Content-Length (`rtspmsg.frame_length`) and is handed on as the octets to give
+// `rtspmsg.parse`.  A CRLF between items is skipped.  A buffer that grows beyond
+// the limit given to `framer_new` without completing an item is refused.
+
+use std.bytes
+use std.str
+use rtsperr
+use rtspmsg
+
+// An item of the stream: nothing.
+pub const ITEM_NONE = 0
+// An item of the stream: a text message, in `message`.
+pub const ITEM_MESSAGE = 1
+// An item of the stream: an interleaved frame, in `channel` and `data`.
+pub const ITEM_FRAME = 2
+
+// The octet that begins an interleaved frame.
+pub const FRAME_MARK = 36
+
+// One item.
+pub struct RtspItem
+    // An `ITEM_` value.
+    kind: Int
+    // For a message: its octets.
+    message: Bytes
+    // For a frame: the channel and the payload.
+    channel: Int
+    data: Bytes
+
+// The reader of a stream.
+pub struct RtspFramer
+    // The octets received that do not yet make an item.
+    var buf: Bytes
+    // The most octets the buffer may hold.
+    limit: Int
+
+// A reader whose buffer may grow to `limit` octets.
+//
+// ```novo
+// use rtspframe
+//
+// fn main() [io]
+//     println("${rtspframe.framer_pending(rtspframe.framer_new(65539))}")   // 0
+// ```
+pub fn framer_new(limit: Int) -> RtspFramer
+    RtspFramer { buf: bytes.from_str(""), limit: limit }
+
+// The number of octets held that make no item yet.
+//
+// ```novo
+// use std.bytes
+// use rtspframe
+//
+// fn main() [io]
+//     var f = rtspframe.framer_new(100)
+//     let _ = rtspframe.framer_feed(var f, bytes.from_str("RTSP/2.0 200"))!
+//     println("${rtspframe.framer_pending(f)}")   // 12
+// ```
+pub fn framer_pending(f: RtspFramer) -> Int
+    bytes.len(f.buf)
+
+// The octets of a frame: `$`, the channel, the length and the payload.  Answers
+// `RtspBadFrame` for a channel outside 0 to 255 or a payload over 65,535 octets.
+//
+// ```novo
+// use std.bytes
+// use rtspframe
+//
+// fn main() [io]
+//     println(bytes.to_hex(rtspframe.encode_frame(1, bytes.from_str("ab"))!))   // 240100026162
+// ```
+pub fn encode_frame(channel: Int, data: Bytes) -> Result<Bytes, RtspError>
+    if channel < 0 or channel > 255
+        return Err(RtspBadFrame("channel " + str.from_int(channel) + " is not an octet"))
+    if bytes.len(data) > 65535
+        return Err(RtspBadFrame("a frame of " + str.from_int(bytes.len(data)) + " octets is over 65,535"))
+    Ok(bytes.concat([bytes.from_byte_list([FRAME_MARK, channel, bytes.len(data) / 256, bytes.len(data) % 256]), data]))
+
+// Take the octets in `data`, and answer the items they complete, in order.
+// Answers `RtspBadFrame` when the buffer would pass its limit with no item
+// complete, and the fault of `rtspmsg.frame_length` for a message whose
+// Content-Length is not a number; the reader should then be dropped.
+//
+// ```novo
+// use std.bytes
+// use rtspframe
+//
+// fn main() [io]
+//     var f = rtspframe.framer_new(1000)
+//     let items = rtspframe.framer_feed(var f, bytes.concat([bytes.from_str("OPTIONS * RTSP/2.0\r\nCSeq: 1\r\n\r\n"), bytes.from_byte_list([36, 0, 0, 2, 7, 8])]))!
+//     println("${list.len(items)} ${items[0].kind} ${items[1].kind} ${items[1].channel} ${bytes.len(items[1].data)}")   // 2 1 2 0 2
+// ```
+pub fn framer_feed(var f: RtspFramer, data: Bytes) -> Result<[RtspItem], RtspError>
+    f.buf = bytes.concat([f.buf, data])
+    var out: [RtspItem] = []
+    for _i in 0..bytes.len(f.buf) + 1
+        // A CRLF between items is skipped.
+        var skip = 0
+        for _k in 0..bytes.len(f.buf)
+            if bytes.byte_at(f.buf, skip) == Some(13) and bytes.byte_at(f.buf, skip + 1) == Some(10)
+                skip = skip + 2
+            else
+                break
+        if skip > 0
+            f.buf = bytes.slice(f.buf, skip, bytes.len(f.buf))
+        if bytes.len(f.buf) == 0
+            return Ok(out)
+        let first = bytes.byte_at(f.buf, 0) ?? 0
+        var need = -1
+        if first == FRAME_MARK
+            if bytes.len(f.buf) >= 4
+                need = 4 + (bytes.u16_be_at(f.buf, 2) ?? 0)
+        else
+            need = rtspmsg.frame_length(f.buf)!
+        if need < 0 or bytes.len(f.buf) < need
+            if bytes.len(f.buf) > f.limit
+                return Err(RtspBadFrame("the buffer passed its limit of " + str.from_int(f.limit) + " octets"))
+            return Ok(out)
+        let item = bytes.slice(f.buf, 0, need)
+        f.buf = bytes.slice(f.buf, need, bytes.len(f.buf))
+        if first == FRAME_MARK
+            list.push(out, RtspItem { kind: ITEM_FRAME, message: bytes.from_str(""), channel: bytes.byte_at(item, 1) ?? 0,
+                                      data: bytes.slice(item, 4, need) })
+        else
+            list.push(out, RtspItem { kind: ITEM_MESSAGE, message: item, channel: -1, data: bytes.from_str("") })
+    Ok(out)

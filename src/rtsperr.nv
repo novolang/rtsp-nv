@@ -1,0 +1,48 @@
+// rtsperr.nv — the refusals an RTSP message, header or session can meet.
+//
+// A message that is cut short is not one of them: on a stream the caller
+// reads more bytes and `rtspframe` says "not yet".  Every variant here is a
+// fault in the text, in an argument or in the order of calls.
+
+use std.str
+
+// Why a piece of text was not read, or a call was not allowed.
+pub enum RtspError
+    // A request line or status line that does not follow RFC 7826 section 7.1
+    // or 7.2 (RFC 2326 section 6 and 7).
+    RtspBadStartLine(line: Str)
+    // A header line with no colon, or an empty or malformed name.
+    RtspBadHeader(line: Str)
+    // A header the message needs and does not have.
+    RtspNoHeader(name: Str)
+    // A Content-Length that is not a number, differs from another, or is longer
+    // than the body.
+    RtspBadLength(text: Str)
+    // A Transport value that does not follow RFC 7826 section 18.54.
+    RtspBadTransport(text: Str)
+    // A Range value that does not follow section 18.40.
+    RtspBadRange(text: Str)
+    // An RTP-Info or a Session value that cannot be read.
+    RtspBadField(text: Str)
+    // An interleaved frame whose header is not `$`, a channel and a length.
+    RtspBadFrame(text: Str)
+    // A challenge or credentials value that cannot be read, or an algorithm that
+    // is not computed.
+    RtspBadAuth(text: Str)
+    // A call that does not belong to the state a session is in.
+    RtspWrongState(what: Str)
+
+// What went wrong, in words, for a caller that logs rather than branches.
+impl Error for RtspError
+    fn message(self) -> Str
+        match self
+            RtspBadStartLine(line) => "\"" + line + "\" is not a request line or a status line"
+            RtspBadHeader(line)    => "\"" + line + "\" is not a header line"
+            RtspNoHeader(name)     => "the message has no " + name + " header"
+            RtspBadLength(text)    => "\"" + text + "\" is not a Content-Length the body can satisfy"
+            RtspBadTransport(text) => "\"" + text + "\" is not a Transport value"
+            RtspBadRange(text)     => "\"" + text + "\" is not a Range value"
+            RtspBadField(text)     => "\"" + text + "\" is not a header value that can be read"
+            RtspBadFrame(text)     => text
+            RtspBadAuth(text)      => "\"" + text + "\" is not a challenge or credentials this package reads"
+            RtspWrongState(what)   => what
