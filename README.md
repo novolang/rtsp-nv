@@ -72,7 +72,7 @@ fn main() [io]
     println(shown(rtspclient.rtsp_setup(var c, 0, rtspfield.tcp_transport(0, 1), 30)!))
     // SETUP rtsp://example.com/twister.3gp/trackID=1 RTSP/2.0 | CSeq: 2 | User-Agent: demo/1.0 | Require: play.basic | Transport: RTP/AVP/TCP;unicast;interleaved=0-1 | Accept-Ranges: npt, smpte, clock |  |
     let setup = "RTSP/2.0 200 OK\r\nCSeq: 2\r\nSession: OccldOFFq23KwjYpAnBbUr;timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=93CB001E\r\n\r\n"
-    let _ = rtspclient.rtsp_receive(var c, bytes.from_str(setup), 40)!
+    rtspclient.rtsp_receive(var c, bytes.from_str(setup), 40)!
     println("${c.session} ${c.state == rtspclient.STATE_READY} ${c.media[0].transport.ssrc}")   // OccldOFFq23KwjYpAnBbUr true 93CB001E
 
     // Play from 30 seconds; the server answers, and then sends a frame of RTP on channel 0.
