@@ -10,6 +10,7 @@ with the pre-1.0 rule that a breaking change bumps the MINOR number.
 ### Changed
 
 - The README program calls `rtsp_receive` without a binding where it needs no events; the `!` after the call still passes a failure to the caller.  No signature of the package changed.
+- The manifest declares `host_only = true`: the package is at the host layer and its values are strings, lists and boxed structures, so it allocates and makes no claim for the embedded tier, so a project at the embedded tier does not hold it.  No signature of the package changed.
 
 ## 0.1.0
 

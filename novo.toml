@@ -6,6 +6,11 @@ license     = "Apache-2.0"
 stability   = "experimental"
 category    = "networking"
 layer       = "host"
+
+# The values are strings, lists and boxed structures, so the package
+# allocates and makes no claim for the embedded tier.
+host_only   = true
+
 tags        = ["rtsp", "rfc7826", "rfc2326", "rtp", "streaming", "sdp", "digest", "basic", "interleaved", "sans-io", "state-machine"]
 repository  = "https://github.com/novolang/rtsp-nv"
 maintainers = ["novo-lang"]
