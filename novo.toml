@@ -1,6 +1,6 @@
 [package]
 name        = "rtsp-nv"
-version     = "0.1.1"
+version     = "0.1.2"
 description = "RTSP for novo-lang over bytes the caller moves: RFC 7826 (RTSP 2.0) and RFC 2326 (RTSP 1.0) messages, the Transport, Range, Session and RTP-Info headers, interleaved binary frames beside the text on a stream, digest (RFC 7616) and basic (RFC 7617) authentication, and a client session that describes, sets up media from the SDP, plays with a range, pauses, tears down and keeps the session alive. The server side is not implemented."
 license     = "Apache-2.0"
 stability   = "experimental"
@@ -14,7 +14,7 @@ host_only   = true
 tags        = ["rtsp", "rfc7826", "rfc2326", "rtp", "streaming", "sdp", "digest", "basic", "interleaved", "sans-io", "state-machine"]
 repository  = "https://github.com/novolang/rtsp-nv"
 maintainers = ["novo-lang"]
-novo        = ">= 0.24.1"
+novo        = ">= 0.26.3"
 
 # The layer is `host`, as sip-nv's is, because the package allocates: a message
 # is text and lists, and the client keeps the media of a presentation in a list.

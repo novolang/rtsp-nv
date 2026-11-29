@@ -79,16 +79,6 @@ pub fn split_top(text: Str, sep: Int) -> [Str]
     list.push(out, str.trim(str.slice(text, from, n)))
     out
 
-// The value of a hexadecimal digit, or -1.
-fn hex_value(b: Int) -> Int
-    if b >= 48 and b <= 57
-        return b - 48
-    if b >= 97 and b <= 102
-        return b - 87
-    if b >= 65 and b <= 70
-        return b - 55
-    -1
-
 // Undo the percent-encoding of RFC 7826 section 20 (`%HH` is the octet).  A
 // `%` that is not followed by two hexadecimal digits stays as it is.
 //
@@ -106,8 +96,8 @@ pub fn unescape(s: Str) -> Str
         if i >= n
             break
         let b = str.byte_at_or(s, i, 0)
-        let hi = hex_value(str.byte_at_or(s, i + 1, 0))
-        let lo = hex_value(str.byte_at_or(s, i + 2, 0))
+        let hi = ascii.hex_value(str.byte_at_or(s, i + 1, 0))
+        let lo = ascii.hex_value(str.byte_at_or(s, i + 2, 0))
         if b == 37 and hi >= 0 and lo >= 0
             out = out + str.from_byte(hi * 16 + lo)
             i = i + 3
