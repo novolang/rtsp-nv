@@ -5,6 +5,13 @@ All notable changes to rtsp-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.3 — 2026-12-02
+
+### Changed
+
+- `rtspauth.hex8` and the `nc` reader of `rtspauth.parse_credentials` use `ascii.hex_digit` and `ascii.hex_value` in place of a digit string and an if chain, and the byte class of `rtspstr.is_token` is `ascii.is_alnum`: 12 lines removed, 3 added.  No signature or answer changed.
+- The toolchain floor is 0.26.10.
+
 ## 0.1.2
 
 ### Changed

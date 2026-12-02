@@ -103,12 +103,9 @@ pub fn hash_hex(algorithm: Str, s: Str) -> Result<Str, RtspError>
 
 // Eight lower-case hexadecimal digits.
 fn hex8(n: Int) -> Str
-    let h = "0123456789abcdef"
     var out = ""
     for i in 0..8
-        let shift = (7 - i) * 4
-        let d = (n >> shift) & 15
-        out = out + str.slice(h, d, d + 1)
+        out = out + str.from_byte(ascii.hex_digit(n >> ((7 - i) * 4), false))
     out
 
 // The digest `response` of RFC 7616 section 3.4.1 for a request.  `qop` is
@@ -274,13 +271,7 @@ pub fn parse_credentials(value: Str) -> Result<RtspCredentials, RtspError>
     let ncs = field(pieces, "nc")
     for i in 0..str.len(ncs)
         let b = str.byte_at_or(ncs, i, 0)
-        var d = -1
-        if b >= 48 and b <= 57
-            d = b - 48
-        elif b >= 97 and b <= 102
-            d = b - 87
-        elif b >= 65 and b <= 70
-            d = b - 55
+        let d = ascii.hex_value(b)
         if d < 0
             return Err(RtspBadAuth(value))
         nc = nc * 16 + d
